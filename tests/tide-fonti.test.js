@@ -15,7 +15,7 @@ test('ISPRA: legge Punta della Salute (marea), ora solare -> UTC; ignora le altr
   assert.equal(t.parseIspra(xml('27/11/2026 12:00:00', 68), now), null);     // nel futuro anche togliendo un'ora: scartato
 });
 
-test('portale bloccato: una sola richiesta, poi pausa; livello dalla riserva ISPRA e tendenza solo con dati recenti', async () => {
+test('CPSM bloccato e ACTV indisponibile: ISPRA è l’ultima riserva per il livello', async () => {
   const t = fresh(), real = global.fetch, now = Date.now(), calls = [];
   const solare = ms => { const d = new Date(ms + 3600e3); const z = n => String(n).padStart(2, '0'); return `${z(d.getUTCDate())}/${z(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${z(d.getUTCHours())}:${z(d.getUTCMinutes())}:00`; };
   global.fetch = async url => { calls.push(String(url)); return /isprambiente/.test(url) ? { ok: true, status: 200, text: async () => xml(solare(now - 5 * 60e3), 68) } : { ok: false, status: 403 }; };
@@ -23,6 +23,10 @@ test('portale bloccato: una sola richiesta, poi pausa; livello dalla riserva ISP
     const d = await t.getTide();
     assert.equal(d.cm, 68); assert.equal(d.station, 'Punta della Salute (ISPRA)'); assert.equal(d.stale, false);
     assert.equal(d.source.url, t.SOURCES.ispra.url); assert.equal(d.fonte.ok, true); assert.equal(d.fonte.riserva, true);
+    assert.match(calls[0], /dati\.venezia/);
+    assert.match(calls[1], /actv\.avmspa\.it/);
+    assert.match(calls[2], /isprambiente\.it/);
+    assert.deepEqual(d.next, []);
     assert.equal(calls.filter(u => /dati\.venezia/.test(u)).length, 1);      // 403: niente secondo tentativo in http:// né previsione
     assert.ok(t._B.until > now && t._B.wait === 5 * 60e3);
     await t.getJson('previsione.json').then(() => assert.fail('doveva essere in pausa'), e => assert.match(e.message, /pausa/));

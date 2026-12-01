@@ -3,9 +3,8 @@
 // Dataset: "CPSM: dati meteomarini laguna e litorale veneziano" su dati.venezia.it
 //   livello.json   livello in metri ogni 5 minuti (ritardo ~3 min) per 13 stazioni; ORA SOLARE (UTC+1); -999 = dato mancante
 //   previsione.json estremi (alte/basse) previsti, in cm, riferiti a Punta Salute
-// RISERVA: ISPRA – Servizio Laguna di Venezia, rete mareografica RMLV (www.venezia.isprambiente.it/dati/Dati2.xml, ultimo valore di
-//   ogni stazione, in cm sullo ZMPS, ORA SOLARE). Si usa per il livello quando il portale del Comune non risponde o è fermo: dal 26/11/2026
-//   il firewall del Comune può respingere le richieste dai server cloud. Per le previsioni, il riquadro ACTV interviene dopo i canali CPSM.
+// RISERVE: prima il riquadro ACTV, per livello e previsione. Poi ISPRA RMLV (Dati2.xml), per il livello
+//   osservato di Punta della Salute in centimetri sullo ZMPS e in ora solare.
 // Stazione ufficiale per Venezia dal 2002: "Punta Salute Canal Grande" (ID 1025).
 // Il livello è riferito allo zero mareografico di Punta della Salute (ZMPS).
 
@@ -234,19 +233,20 @@ async function refresh(force = false) {
     try { st = await withReserve(async()=>{const rows=await getJson('livello.json'), parsed=parseLevels(rows);if(hubEnabled()&&!selectCpsmLevel(parsed))throw Error('Misura CPSM non recente');return parsed;},BASE+'livello.json',{parse:body=>{const parsed=parseLevels(JSON.parse(body));if(!selectCpsmLevel(parsed))throw Error('Misura Hub non recente');return parsed;}}); } catch (e) { cpsmErr = e; }
     let pick = selectCpsmLevel(st);
     if (!pick && !cpsmErr) cpsmErr = new Error('Misura CPSM recente non disponibile');
-    // Centro Maree assente o fermo: livello di riserva da ISPRA (Punta della Salute), se più recente
+    let actvErr = null;
     if (!pick) {
-      try { const valid=isp=>{if(!isp||Date.now()-isp.ts>ISPRA_STALE_MS||isp.ts>Date.now()+5*60e3)throw Error('Misura ISPRA non recente');return isp;};pick=await withReserve(async()=>valid(await getIspra()),ISPRA_URL,{maxBytes:2000000,parse:body=>valid(parseIspra(body))}); S.ispraErr = null; } catch (e) { S.ispraErr = e.message; }
-    }
-    if (!pick && (!S.level || S.level.src === 'actv' || now - S.level.ts > ISPRA_STALE_MS)) {
       try {
         const actv = await readActv();
-        if (actv.cm != null) pick = { id: 'actv-salute', name: 'Punta della Salute (ACTV)',
-          cm: actv.cm, ts: actv.checked, src: 'actv' };
-      } catch { /* conserva l'ultima lettura nota */ }
+        if (actv.cm == null) throw Error('Livello ACTV non disponibile');
+        pick = { id: 'actv-salute', name: 'Punta della Salute (ACTV)', cm: actv.cm, ts: actv.checked, src: 'actv' };
+      } catch (e) { actvErr = e.message; }
+    }
+    S.ispraErr = null;
+    if (!pick) {
+      try { const valid=isp=>{if(!isp||Date.now()-isp.ts>ISPRA_STALE_MS||isp.ts>Date.now()+5*60e3)throw Error('Misura ISPRA non recente');return isp;};pick=await withReserve(async()=>valid(await getIspra()),ISPRA_URL,{maxBytes:2000000,parse:body=>valid(parseIspra(body))}); } catch (e) { S.ispraErr = e.message; }
     }
     try {
-      if (!pick) throw new Error([cpsmErr && cpsmErr.message, S.ispraErr].filter(Boolean).join('; ') || 'livello non disponibile');
+      if (!pick) throw new Error([cpsmErr?.message, actvErr, S.ispraErr].filter(Boolean).join('; ') || 'livello non disponibile');
       if(S.level && S.level.ts>pick.ts && (S.level.src !== 'actv' || pick.src === 'actv')) pick=S.level;
       else S.level = { ...pick, others: pick.src === 'cpsm' ? st.filter(s => s.cm != null && s.id !== pick.id && s.ts<=Date.now()+5*60e3 && Date.now()-s.ts<=STALE_MS).map(({ id, name, cm }) => ({ id, name, cm })) : [] };
       S.levelAt = Date.now(); S.err = null; S.cpsmErr = cpsmErr ? cpsmErr.message : null;

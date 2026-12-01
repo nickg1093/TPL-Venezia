@@ -2,7 +2,7 @@
 
 ## Aggiornamento del 1 dicembre 2026
 
-- Marea: CPSM come prima scelta per livello e previsione. Il livello passa a ISPRA, poi al riquadro ACTV. Gli estremali passano dal bollettino CPSM al riquadro ACTV. Il livello ACTV ha l'ora di consultazione, perché il riquadro non indica l'ora della misura.
+- Marea: CPSM come prima scelta per livello e previsione. Il riquadro ACTV è la prima riserva per entrambi, poi la rete ISPRA è l'ultima riserva per il livello osservato. Manca una fonte pubblica ISPRA di estremali numerici verificata. Il livello ACTV ha l'ora di consultazione, perché il riquadro non indica l'ora della misura.
 - Nebbia: le comunicazioni del canale Telegram alimentano un avviso unico, con ripristino esplicito o scadenza dopo sei ore. In assenza di comunicati, letture recenti sotto soglia generano un avviso stimato. Il piano ufficiale fornisce tratte e linee, vePORTO fornisce le letture locali. Gli avvisi specifici mantengono le proprie validità e lo storico originale.
 - Pianificatore: le tratte riportano giorno civile e giorno di servizio. Una ricerca a cavallo della mezzanotte carica il giorno adiacente con la sua versione GTFS quando cambia, mantenendo le stime in tempo reale legate all'istanza corretta.
 - Pubblicazione: prima del deploy manuale verificare localmente `/api/tide`, `/api/avvisi`, la home e la PWA offline. Dopo il deploy ripetere i controlli sull'URL pubblico. Il servizio TPL non compare nei workspace Render collegati alla sessione di verifica.
