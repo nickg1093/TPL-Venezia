@@ -52,3 +52,20 @@ test('dopo un riavvio la storia recuperata si unisce alle letture nuove: grafico
   tide.mergeHist([{ t: now - 7 * 3600e3, cm: 1 }], now);                         // oltre le 6 ore: non entra
   assert.ok(tide._S.hist.every(p => p.t >= now - 6 * 3600e3));
 });
+
+test('ACTV e ISPRA restano nel passato dopo il riavvio con fonte e orario di acquisizione', () => {
+  const now = Date.now(), actv = A.rowFromActv({ ts: now - 600000, cm: 32 });
+  const ispra = A.rowFromIspra({ ts: now - 900000, cm: 34, id: 'I129' });
+  const saved = A.merge('', [actv, ispra, actv]);
+  assert.equal(saved.added, 2);
+  const points = A.history(A.parse(saved.text), now, 6 * 3600e3, undefined, true);
+  assert.equal(points.length, 2);
+  delete require.cache[require.resolve('../tide')];
+  const tide = require('../tide');
+  tide.restoreArchivedLevel(points, now);
+  assert.equal(tide._S.level.src, 'actv');
+  assert.equal(tide._S.level.ts, actv.t);
+  assert.deepEqual(tide._S.hist.map(p => p.f), ['ispra', 'actv']);
+  const curve = tide.buildCurve([{ ts: now + 3600000, cm: 60 }], tide._S.hist, now);
+  assert.deepEqual(curve[0], [actv.t, 32]);
+});

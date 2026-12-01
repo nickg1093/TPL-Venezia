@@ -80,6 +80,11 @@ async function boundedText(res, max) {
   return Buffer.concat(chunks,size).toString('utf8');
 }
 const readActv = FORECAST.createActvReader(HEADERS, boundedText);
+async function getActv() {
+  const actv = await readActv();
+  if (actv.cm == null) throw Error('Livello ACTV non disponibile');
+  return { id: 'A129', name: 'Punta della Salute (ACTV)', cm: actv.cm, ts: actv.checked, src: 'actv' };
+}
 // ISPRA Dati2.xml -> { id, name, cm, ts, src: 'ispra' } della stazione di Punta della Salute (marea), oppure null.
 // ISPRA measurements use fixed solar time, as in Intranet-BIS. Never shift future timestamps.
 function parseIspra(xml, now = Date.now()) {
@@ -237,9 +242,7 @@ async function refresh(force = false) {
     let actvErr = null;
     if (!pick) {
       try {
-        const actv = await readActv();
-        if (actv.cm == null) throw Error('Livello ACTV non disponibile');
-        pick = { id: 'actv-salute', name: 'Punta della Salute (ACTV)', cm: actv.cm, ts: actv.checked, src: 'actv' };
+        pick = await getActv();
       } catch (e) { actvErr = e.message; }
     }
     S.ispraErr = null;
@@ -251,7 +254,7 @@ async function refresh(force = false) {
       if(S.level && S.level.ts>pick.ts && (S.level.src !== 'actv' || pick.src === 'actv')) pick=S.level;
       else S.level = { ...pick, others: pick.src === 'cpsm' ? st.filter(s => s.cm != null && s.id !== pick.id && s.ts<=Date.now()+5*60e3 && Date.now()-s.ts<=STALE_MS).map(({ id, name, cm }) => ({ id, name, cm })) : [] };
       S.levelAt = Date.now(); S.err = null; S.cpsmErr = cpsmErr ? cpsmErr.message : null;
-      if (pick.src !== 'actv' && (!S.hist.length || S.hist[S.hist.length - 1].t < pick.ts)) S.hist.push({ t: pick.ts, cm: pick.cm });
+      if (!S.hist.length || S.hist.at(-1).t < pick.ts) S.hist.push({ t: pick.ts, cm: pick.cm, f: pick.src, st: pick.id });
       S.hist = S.hist.filter(p => p.t >= pick.ts - HIST_MS);
     } catch (e) { S.err = e.message; }
     await refreshForecast();
@@ -291,6 +294,7 @@ async function getTide({ debug = false, maxWaitMs=null } = {}) {
     history: S.hist.map(p => [p.t, p.cm]),
     // grafico: 6 ore osservate (storia raccolta dal server) + 18 ore previste (curva ricavata dagli estremi previsti)
     chart: { from: now - HIST_MS, to: now + AHEAD_MS, now, observed: observations.map(p => [p.t, p.cm]), forecast: buildCurve(forecast, observations, now),
+      observedSources: observations.map(p => ({ ts: p.t, source: p.f || null, acquired: p.f === 'actv' })),
       extremes: forecast.filter(f => f.ts > now - HIST_MS && f.ts < now + AHEAD_MS).map(f => ({ type: f.type, cm: f.cm, ts: f.ts })) },
     source: SOURCES[lv.src] || SOURCES.cpsm, restored: Boolean(lv.restored), consulted: lv.src === 'actv',
     forecastSource: forecast.length ? SOURCES[S.forecastOrigin] || SOURCES.cpsm : null,
@@ -303,7 +307,9 @@ async function getTide({ debug = false, maxWaitMs=null } = {}) {
 // Storia recuperata dall'archivio (marea-archivio.js) unita a quella raccolta: un punto per istante, ultime 6 ore, in ordine di tempo
 function mergeHist(points, now = Date.now()) {
   const by = new Map();
-  for (const p of [...points, ...S.hist]) if (p && Number.isFinite(p.t) && p.t<=now+300000 && Number.isFinite(p.cm) && Math.abs(p.cm)<=300) by.set(p.t, { t: p.t, cm: p.cm });
+  for (const p of [...points, ...S.hist]) if (p && Number.isFinite(p.t) && p.t<=now+300000 && Number.isFinite(p.cm) && Math.abs(p.cm)<=300) by.set(p.t, {
+    t: p.t, cm: p.cm, ...(p.f ? { f: p.f, st: p.st } : {})
+  });
   const all = [...by.values()].sort((a, b) => a.t - b.t), last = all.length ? all[all.length - 1].t : now;
   S.hist = all.filter(p => p.t >= Math.min(now, last) - HIST_MS);
   return S.hist.length;
@@ -312,8 +318,8 @@ function mergeHist(points, now = Date.now()) {
 function restoreArchivedLevel(points, now=Date.now()) {
   mergeHist(points,now);
   if(!S.level){
-    const p=points.filter(p=>Number.isFinite(p.t)&&Number.isFinite(p.cm)&&p.t<=now+300e3&&p.t>=now-HIST_MS&&((p.f==='cpsm'&&[MAIN.id,...FALLBACK].includes(p.st))||(p.f==='ispra'&&p.st===ISPRA_ST.id))).sort((a,b)=>b.t-a.t)[0];
-    if(p){S.level={id:p.st,name:p.f==='ispra'?ISPRA_ST.name:p.st===MAIN.id?MAIN.name:'Stazione CPSM '+p.st,cm:p.cm,ts:p.t,src:p.f,others:[],restored:true};S.err='Misura archiviata; aggiornamento in attesa';}
+    const p=points.filter(p=>Number.isFinite(p.t)&&Number.isFinite(p.cm)&&p.t<=now+300e3&&p.t>=now-HIST_MS&&((p.f==='cpsm'&&[MAIN.id,...FALLBACK].includes(p.st))||(p.f==='ispra'&&p.st===ISPRA_ST.id)||(p.f==='actv'&&p.st==='A129'))).sort((a,b)=>b.t-a.t)[0];
+    if(p){S.level={id:p.st,name:p.f==='actv'?'Punta della Salute (ACTV)':p.f==='ispra'?ISPRA_ST.name:p.st===MAIN.id?MAIN.name:'Stazione CPSM '+p.st,cm:p.cm,ts:p.t,src:p.f,others:[],restored:true};S.err='Misura archiviata; aggiornamento in attesa';}
   }
   return S.hist.length;
 }
@@ -346,4 +352,4 @@ function start({ archivio = null } = {}) {
   }
   const run=()=>{refresh(true).catch(()=>{});void recoverHubHistory()?.catch(()=>{});};run();setInterval(run,150000).unref?.();
 }
-module.exports = { restoreArchivedLevel, selectCpsmLevel, _B: B, parseIspra, getIspra, SOURCES, snapshot, buildCurve, getTide, start, mergeHist, getJson, parseLevels, parseForecast, trendOf, categoryOf, solarToMs, toCm, _S: S };
+module.exports = { getActv, restoreArchivedLevel, selectCpsmLevel, _B: B, parseIspra, getIspra, SOURCES, snapshot, buildCurve, getTide, start, mergeHist, getJson, parseLevels, parseForecast, trendOf, categoryOf, solarToMs, toCm, _S: S };

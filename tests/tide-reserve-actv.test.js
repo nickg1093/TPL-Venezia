@@ -56,7 +56,7 @@ test('backend: keeps a valid CPSM forecast and uses the ACTV widget during a sou
     assert.equal(degraded.consulted, true);
     assert.equal(degraded.cm, 32);
     assert.equal(degraded.next[0].cm, 65);
-    assert.deepEqual(degraded.history, []);
+    assert.deepEqual(degraded.history, [[now, 32]]);
     assert.equal(sources.filter(url => url === F.ACTV_URL).length, 1);
     assert.ok(!sources.some(url => url.includes('isprambiente.it')));
   } finally {

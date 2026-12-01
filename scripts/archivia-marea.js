@@ -1,4 +1,4 @@
-// ACQUISIZIONE DELLA MAREA PER L'ARCHIVIO (workflow GitHub «archivio-marea»): legge il livello dal Centro Maree (riserva: ISPRA) a intervalli e aggiunge le
+// ACQUISIZIONE DELLA MAREA PER L'ARCHIVIO: CPSM, ACTV, ISPRA. Aggiunge le letture di ogni fonte,
 // letture nuove ai file del giorno, senza duplicati; cancella i file oltre il periodo di conservazione. Vedi marea-archivio.js.
 //   node scripts/archivia-marea.js <cartella> [--letture 3] [--intervallo 300]
 const fs = require('fs'), path = require('path');
@@ -14,10 +14,16 @@ const tide = require('../tide'), A = require('../marea-archivio');
     try {
       let rows = [], cpsmErr = null;
       try { rows = A.rowsFrom(tide.parseLevels(await tide.getJson('livello.json'))); } catch (e) { cpsmErr = e; }
-      if (!rows.some(r => ['1025','1045','1029'].includes(r.st) && r.cm !== null && r.t<=Date.now()+5*60e3 && Date.now() - r.t < 20 * 60e3)) {           // Centro Maree assente o fermo: riserva ISPRA
-        try { const r = A.rowFromIspra(await tide.getIspra()); if (r) rows.push(r); }
-        catch (e) { if (!rows.length) throw new Error([cpsmErr && cpsmErr.message, e.message].filter(Boolean).join('; ')); }
-        if (cpsmErr && !warned) { warned = true; console.log(`::warning title=Centro Maree non raggiungibile::${cpsmErr.message}: livello letto dalla rete ISPRA (Punta della Salute).`); }
+      if (!rows.some(r => ['1025','1045','1029'].includes(r.st) && r.cm !== null && r.t<=Date.now()+5*60e3 && Date.now() - r.t < 20 * 60e3)) {
+        let fallback;
+        try { fallback = A.rowFromActv(await tide.getActv()); }
+        catch {
+          const reading = await tide.getIspra();
+          if (Date.now() - reading.ts > 35 * 60e3) throw Error('Misura ISPRA non recente');
+          fallback = A.rowFromIspra(reading);
+        }
+        if (fallback) rows.push(fallback);
+        if (cpsmErr && !warned) { warned = true; console.log(`::warning title=Centro Maree non raggiungibile::${cpsmErr.message}: archivio alimentato dalla riserva ${fallback?.f}.`); }
       }
       const byDay = new Map(); for (const r of rows) { const d = A.dayOf(r.t); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(r); }
       for (const [d, rs] of byDay) {
