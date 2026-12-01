@@ -7,7 +7,7 @@ const fmtCm = cm => `${cm > 0 ? '+' : cm < 0 ? '−' : ''}${Math.abs(cm)}`;
 const dayTag = ms => (romeP(ms).iso === romeP().iso ? '' : new Date(ms).toLocaleDateString('it-IT', { weekday: 'short', timeZone: 'Europe/Rome' }) + ' ');
 // Promemoria breve: con la marea (attuale o prevista nel grafico) oltre 85 cm ACTV pubblica quali servizi di navigazione sono previsti
 const AA_URL = 'https://actv.avmspa.it/it/content/acqua-alta-servizi-di-navigazione-previsti', AA_CM = 85;
-const peakOf = d => Math.max(d.cm, ...(d.next || []).map(n => n.cm), ...((d.chart && d.chart.forecast) || []).map(p => p[1]));
+const peakOf = d => Math.max(d.cm, ...(d.next || []).map(n => n.cm), ...((d.chart && d.chart.forecast) || []).filter(p => p[0] >= d.chart.now).map(p => p[1]));
 // triangolo accanto alle maree oltre la prima soglia del piano ACTV: apre l'avviso di acqua alta (ufficiale o calcolato dal livello)
 const warnBtn = `<button type="button" class="tide-warn" aria-label="Acqua alta oltre ${AA_CM} cm: apri l'avviso sui servizi di navigazione" title="Apri l'avviso di acqua alta">${icon('warn', 'sm')}</button>`;
 // dato vecchio: entro 90 minuti si dice da quanti minuti, oltre si dice l'ora (e il giorno) dell'ultima misura; se la fonte non risponde
@@ -30,7 +30,7 @@ const lerp = (pts, t) => {                                    // valore interpol
 // previsione non resta un buco "nessun dato" proprio intorno all'ora attuale. Quel tratto è trattato come previsione (linea tratteggiata).
 const fcFrom = c => {
   const obs = c.observed || [], fc = c.forecast || [], last = obs[obs.length - 1];
-  return last ? [last, ...fc.filter(p => p[0] > last[0])] : fc;
+  return last && fc.length ? [last, ...fc.filter(p => p[0] > last[0])] : fc;
 };
 function valueAt(c, t) {                                      // { cm, kind: 'osservato' | 'previsto' } oppure null
   const obs = c.observed || [], last = obs[obs.length - 1];
@@ -57,10 +57,9 @@ function chartHtml(c) {
   }
   // ETICHETTE SENZA SOVRAPPOSIZIONI: valori dei massimi/minimi, soglia MOSE (110 cm, linea tratteggiata) e orario del sollevamento
   // programmato (linea verticale). Per ognuna si provano più posizioni e si sceglie la prima che non tocca le etichette già messe, la curva
-  // e i bordi; se nessuna è libera, quella che ne tocca meno. Larghezza stimata del testo (cifre e maiuscole, grassetto): 0,7 × corpo,
-  // un po' abbondante perché il carattere cambia da telefono a telefono.
+  // e i bordi; se nessuna è libera, quella che ne tocca meno. La stima tiene conto anche del contorno del testo.
   const tOf = x => c.from + (x - L) / (W - L - R) * (c.to - c.from), boxes = [];
-  const box = (x, y, txt, anchor, fs) => { const w = txt.length * fs * 0.7 + 3, x0 = anchor === 'end' ? x - w : anchor === 'middle' ? x - w / 2 : x; return { x0, x1: x0 + w, y0: y - fs * 0.78, y1: y + fs * 0.22 }; };
+  const box = (x, y, txt, anchor, fs) => { const w = txt.length * fs * 0.7 + 3, x0 = anchor === 'end' ? x - w : anchor === 'middle' ? x - w / 2 : x; return { x0, x1: x0 + w, y0: y - fs * 0.95, y1: y + fs * 0.35 }; };
   const over = (a, b) => a.x0 < b.x1 + 2 && b.x0 < a.x1 + 2 && a.y0 < b.y1 + 1 && b.y0 < a.y1 + 1;
   const curva = b => { for (let x = Math.max(L, b.x0); x <= Math.min(W - R, b.x1); x += 2) { const v = valueAt(c, tOf(x)); if (v) { const y = Y(v.cm); if (y >= b.y0 - 3 && y <= b.y1 + 3) return 1; } } return 0; };
   const fuori = b => (b.x0 < L + 1 || b.x1 > W - R - 1 || b.y0 < 0 || b.y1 > H - B - 1 ? 1 : 0);
@@ -69,7 +68,7 @@ function chartHtml(c) {
     let best = null;
     for (const [x, y, anchor] of cands) {
       const b = box(x, y, txt, anchor, fs);
-      const score = boxes.filter(o => over(o, b)).length * 10 + fuori(b) * 20 + (linee ? curva(b) * 4 : 0) + extra.filter(f => f(b)).length * 3;
+      const score = boxes.filter(o => over(o, b)).length * 40 + fuori(b) * 100 + (linee ? curva(b) * 4 : 0) + extra.filter(f => f(b)).length * 3;
       if (!best || score < best.score) best = { x, y, anchor, b, score };
       if (score === 0) break;
     }
@@ -92,14 +91,14 @@ function chartHtml(c) {
   // soglia 110: sopra o sotto la linea, da destra a sinistra (prima dell'orario del sollevamento, che ha più posti possibili)
   if (y110 != null) { const cand = [[W - R - 3, y110 - 5, 'end'], [W - R - 3, y110 + 15, 'end']]; for (let x = W - R - 50; x > L + 40; x -= 30) cand.push([x, y110 - 5, 'middle'], [x, y110 + 15, 'middle']); cand.push([L + 4, y110 - 5, 'start'], [L + 4, y110 + 15, 'start']); lab += place(cand, 'MOSE 110', 'mst', 12); }
   // orario del sollevamento: accanto alla linea, a destra o a sinistra, dall'alto in basso
-  if (xv != null) { const cand = []; for (let y = T + 11; y <= H - B - 4; y += 14) cand.push([xv + 4, y, 'start'], [xv - 4, y, 'end']); lab += place(cand, `MOSE ${hm(evT)}`, 'mst', 12); }
+  if (xv != null) { const cand = []; for (let y = T + 11; y <= H - B - 5; y += 5) cand.push([xv + 4, y, 'start'], [xv - 4, y, 'end']); lab += place(cand, `MOSE ${hm(evT)}`, 'mst', 12); }
   const desc = `Grafico del livello di marea dalle ${hm(c.from)} alle ${hm(c.to)}: fino a sei ore osservate e diciotto ore previste. Trascina sul grafico, o usa le frecce, per leggere il livello a ogni ora.`;
   return `<div class="tide-chart" data-lo="${lo}" data-hi="${hi}"><div class="tide-read" aria-live="polite"><span class="tr-time"></span><b class="tr-val"></b><span class="tr-kind"></span></div>`
     + `<svg viewBox="0 0 ${W} ${H}" role="slider" tabindex="0" aria-label="${esc(desc)}" aria-valuemin="${c.from}" aria-valuemax="${c.to}" aria-valuenow="${c.now}">${grid}${xt}${ms}`
     + `<line class="nowl" x1="${X(c.now).toFixed(1)}" x2="${X(c.now).toFixed(1)}" y1="${T}" y2="${H - B}"/>`
     + (obs.length > 1 ? `<path class="obs" d="${path(obs)}"/>` : '') + (fc.length > 1 ? `<path class="fc" d="${path(fc)}"/>` : '') + marks + lab
     + `<line class="cur" y1="${T}" y2="${H - B}" x1="-10" x2="-10"/><circle class="curd" r="5" cx="-10" cy="-10"/></svg>`
-    + `<p class="tide-legend" title="La curva prevista è ricavata dagli estremi di marea previsti da CPSM"><span class="lgi"><span class="lg obs"></span>osservato</span><span class="lgi"><span class="lg fc"></span>previsto</span></p></div>`;
+    + `<p class="tide-legend" title="La curva tratteggiata raccorda l’ultima misura agli estremi previsti"><span class="lgi"><span class="lg obs"></span>osservato</span><span class="lgi"><span class="lg fc"></span>previsto</span></p></div>`;
 }
 function bindChart(c) {                                       // collega cursore e grafico; si richiama a ogni disegno
   const box = body.querySelector('.tide-chart'); if (!box) return;

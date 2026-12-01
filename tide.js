@@ -145,27 +145,28 @@ function parseForecast(json,now=Date.now()) {
 }
 
 
-// CURVA PREVISTA: il portale dà solo gli estremi (alte/basse maree). Fra due estremi consecutivi la marea segue con buona approssimazione una
-// mezza cosinusoide (semplice e standard); fino al primo estremo futuro si parte dal livello misurato adesso. La differenza fra il livello misurato
-// e quello che il modello darebbe ora (effetto di vento e pressione) si porta avanti smorzandola in ~3 ore. Oltre l'ultimo estremo noto la curva si ferma.
-const STEP_MS = 10 * 60e3, AHEAD_MS = 18 * 3600e3, DECAY_MS = 3 * 3600e3;
+// Interpolazione grafica a mezza cosinusoide. Il raccordo parte dall'ultima misura alla sua ora
+// originale. Ogni estremo è un punto esatto della curva, anche fuori dalla griglia dei campioni.
+const STEP_MS = 10 * 60e3, AHEAD_MS = 18 * 3600e3;
 function buildCurve(extremes, hist, now) {
-  const ex = extremes.filter(e => e.ts > now - 12 * 3600e3).sort((a, b) => a.ts - b.ts), last = hist[hist.length - 1];
-  const nowCm = last && now - last.t < 30 * 60e3 ? last.cm : null;
-  const pts = ex.slice(); if (!pts.length) return [];
-  const cos = (a, b, f) => (a.cm + b.cm) / 2 + (a.cm - b.cm) / 2 * Math.cos(Math.PI * f);
-  const model = (t, anchor) => {
-    for (let i = 0; i < pts.length - 1; i++) if (t >= pts[i].ts && t <= pts[i + 1].ts) return cos(pts[i], pts[i + 1], (t - pts[i].ts) / (pts[i + 1].ts - pts[i].ts));
-    if (anchor && t >= anchor.ts && t <= pts[0].ts) return cos(anchor, pts[0], (t - anchor.ts) / (pts[0].ts - anchor.ts));
-    return null;
-  };
-  const anchor = nowCm != null ? { ts: now, cm: nowCm } : null;
-  const hasPrev = pts.some(e => e.ts <= now);
-  const m0 = model(now, hasPrev ? null : anchor), delta = nowCm != null && m0 != null && hasPrev ? nowCm - m0 : 0;
+  const ex = [...new Map(extremes.filter(e => Number.isFinite(e.ts) && Number.isFinite(e.cm))
+    .map(e => [e.ts, e])).values()].sort((a, b) => a.ts - b.ts);
+  if (!ex.some(e => e.ts > now)) return [];
+  const last = hist.findLast(p => p.t <= now && p.t >= now - HIST_MS);
+  const start = last?.t ?? now, end = now + AHEAD_MS;
+  const pts = ex.filter(e => e.ts > start);
+  const anchor = last ? { ts: last.t, cm: last.cm } : ex.findLast(e => e.ts <= start);
+  if (anchor) pts.unshift(anchor);
   const out = [];
-  for (let t = now; t <= now + AHEAD_MS; t += STEP_MS) {
-    const m = model(t, hasPrev ? null : anchor); if (m == null) break;
-    out.push([t, Math.round(m + delta * Math.exp(-(t - now) / DECAY_MS))]);
+  if (pts.length === 1 && pts[0].ts <= end) return [[pts[0].ts, pts[0].cm]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], from = Math.max(start, a.ts), to = Math.min(end, b.ts);
+    if (from > to) break;
+    const sample = t => [t, t === a.ts ? a.cm : t === b.ts ? b.cm :
+      (a.cm + b.cm) / 2 + (a.cm - b.cm) / 2 * Math.cos(Math.PI * (t - a.ts) / (b.ts - a.ts))];
+    if (!out.length) out.push(sample(from));
+    for (let t = from + STEP_MS; t < to; t += STEP_MS) out.push(sample(t));
+    if (out.at(-1)[0] < to) out.push(sample(to));
   }
   return out;
 }
@@ -277,6 +278,7 @@ async function getTide({ debug = false, maxWaitMs=null } = {}) {
   if (!S.level) { const e = new Error(S.err || 'dati di marea non disponibili'); e.code = 503; throw e; }
   const now = Date.now(), lv = S.level, cm = lv.cm;
   const forecast=validForecast(now);
+  const observations = S.hist.filter(p => p.t >= now - HIST_MS && p.t <= now);
   const next = forecast.filter(f => f.ts > now - 5 * 60e3).slice(0, 4);
   const old = now - lv.ts > TREND_MAX_AGE_MS;                         // dato vecchio: la tendenza «osservata» di allora non vale più
   let trend = old || lv.src === 'actv' ? null : trendOf(S.hist);
@@ -288,7 +290,7 @@ async function getTide({ debug = false, maxWaitMs=null } = {}) {
     fonte: S.err ? { ok: false, motivo: B.status ? 'bloccata' : 'non disponibile', da: B.since } : { ok: true, riserva: lv.src !== 'cpsm' }, next: next.map(n => ({ ...n, cat: categoryOf(n.cm).key })),
     history: S.hist.map(p => [p.t, p.cm]),
     // grafico: 6 ore osservate (storia raccolta dal server) + 18 ore previste (curva ricavata dagli estremi previsti)
-    chart: { from: now - HIST_MS, to: now + AHEAD_MS, now, observed: S.hist.map(p => [p.t, p.cm]), forecast: buildCurve(forecast, S.hist, now),
+    chart: { from: now - HIST_MS, to: now + AHEAD_MS, now, observed: observations.map(p => [p.t, p.cm]), forecast: buildCurve(forecast, observations, now),
       extremes: forecast.filter(f => f.ts > now - HIST_MS && f.ts < now + AHEAD_MS).map(f => ({ type: f.type, cm: f.cm, ts: f.ts })) },
     source: SOURCES[lv.src] || SOURCES.cpsm, restored: Boolean(lv.restored), consulted: lv.src === 'actv',
     forecastSource: forecast.length ? SOURCES[S.forecastOrigin] || SOURCES.cpsm : null,
@@ -331,8 +333,16 @@ function recoverHubHistory(now=Date.now()){
 // archivio: { repo } = all'avvio si recuperano le ultime ore dal ramo «archivio-marea» (dopo un riavvio il grafico non riparte vuoto).
 function start({ archivio = null } = {}) {
   if (archivio?.repo) {
-    const load = () => require('./marea-archivio').restore({ repo: archivio.repo, withSource:true }).then(p => { if (p.length) restoreArchivedLevel(p); return p.length; }).catch(() => 0);
-    load().then(n => { if (!n) setTimeout(load, 5 * 60e3).unref?.(); });   // archivio non raggiungibile: un altro tentativo tra 5 minuti
+    const load = async () => {
+      let restored = false;
+      try {
+        const points = await require('./marea-archivio').restore({ repo: archivio.repo, withSource: true });
+        if (points.length) { restoreArchivedLevel(points); restored = true; }
+      } finally {
+        setTimeout(() => load().catch(() => {}), (restored ? 15 : 5) * 60e3).unref?.();
+      }
+    };
+    void load().catch(() => {});
   }
   const run=()=>{refresh(true).catch(()=>{});void recoverHubHistory()?.catch(()=>{});};run();setInterval(run,150000).unref?.();
 }

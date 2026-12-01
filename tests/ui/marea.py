@@ -38,13 +38,13 @@ with sync_playwright() as p:
     for name, w, h in [('phone', 360, 780), ('tablet', 820, 1180), ('desktop', 1440, 900)]:
         print(f'== {name} {w}x{h}')
         for caso, ex, evh in CASI:
-            ctx = br.new_context(viewport={'width': w, 'height': h}, service_workers='block'); ctx.add_init_script(GUIDE_OFF)
+            ctx = br.new_context(viewport={'width': w, 'height': h}, service_workers='block', color_scheme='dark' if name == 'phone' else 'light'); ctx.add_init_script(GUIDE_OFF)
             page = ctx.new_page(); errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
             page.route('**/vendor/leaflet/leaflet.js', lambda r: r.fulfill(body=STUB, content_type='application/javascript'))
             page.route('**/vendor/leaflet/leaflet.css', lambda r: r.fulfill(body='', content_type='text/css'))
             n = int(datetime.datetime.now().timestamp() * 1000) // 60000 * 60000
             ev = datetime.datetime.fromtimestamp((n + evh * H) / 1000)
-            m = {'stato': 'programmato', 'sem': 'giallo', 'titolo': 'Sollevamento programmato', 'barriere': [], 'evento': {'data': ev.strftime('%d/%m/%Y'), 'orario': ev.strftime('%H:%M')}, 'aggiornato': n, 'fonte': {'nome': 'Autorità per la Laguna di Venezia', 'url': 'https://www.autoritalaguna.it/'}}
+            m = {'stato': 'programmato', 'sem': 'giallo', 'titolo': 'Sollevamento programmato', 'barriere': [], 'evento': {'data': ev.strftime('%d/%m/%Y'), 'orario': ev.strftime('%H:%M'), 'ms': int(n + evh * H)}, 'aggiornato': n, 'fonte': {'nome': 'Autorità per la Laguna di Venezia', 'url': 'https://www.autoritalaguna.it/'}}
             page.route('**/api/tide', (lambda b: lambda r: r.fulfill(body=b, content_type='application/json'))(json.dumps(tide(n, ex))))
             page.route('**/api/mose', (lambda b: lambda r: r.fulfill(body=b, content_type='application/json'))(json.dumps(m)))
             page.goto(BASE + '/'); page.wait_for_timeout(2500)
@@ -53,7 +53,12 @@ with sync_playwright() as p:
               const t=[...svg.querySelectorAll('text.exl, text.mst')].map(e=>{const b=e.getBBox();return {s:e.textContent,x0:b.x,x1:b.x+b.width,y0:b.y,y1:b.y+b.height}});
               const ov=[]; for(let i=0;i<t.length;i++) for(let j=i+1;j<t.length;j++){const a=t[i],b=t[j]; if(a.x0<b.x1&&b.x0<a.x1&&a.y0<b.y1&&b.y0<a.y1) ov.push(a.s+' / '+b.s);}
               const out=t.filter(a=>a.x0<0||a.x1>vb.width||a.y0<0||a.y1>vb.height).map(a=>a.s);
-              return {n:t.length, mose:t.filter(a=>/MOSE/.test(a.s)).map(a=>a.s), ov, out, vline:!!svg.querySelector('line.msv')};})()""")
+              const obs=svg.querySelector('path.obs'), fc=svg.querySelector('path.fc');
+              const last=obs?.getPointAtLength(obs.getTotalLength()), first=fc?.getPointAtLength(0);
+              return {n:t.length, mose:t.filter(a=>/MOSE/.test(a.s)).map(a=>a.s), ov, out, vline:!!svg.querySelector('line.msv'),
+                seam:!!last && !!first && Math.hypot(last.x-first.x,last.y-first.y)<0.2,
+                dashed:!!fc && getComputedStyle(fc).strokeDasharray !== 'none'};})()""")
+            check(r['seam'] and r['dashed'], f'{caso}: raccordo senza buchi e linea prevista tratteggiata')
             check(r['vline'] and len(r['mose']) == 2, f'{caso}: soglia e orario del MOSE nel grafico {r["mose"]}')
             check(not r['ov'], f'{caso}: etichette senza sovrapposizioni {r["ov"]}')
             check(not r['out'], f'{caso}: etichette dentro il grafico {r["out"]}')
