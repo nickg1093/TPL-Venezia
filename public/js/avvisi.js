@@ -4,6 +4,7 @@ import { $, esc, icon, srcIcon, api, badge, seguiScheda, altezzaUtile, romeP } f
 
 const btn = $('avvisi-btn'), card = $('avvisi'), body = $('avvisi-body'), cnt = $('avvisi-count');
 let data = null, err = null, timer = null, highlight = null, onChange = () => {};
+let renderedHtml = null;
 const byStop = new Map(), byLine = new Map();                      // fermata "src:id" / linea "src:NOME" -> [avviso, …]  (solo avvisi in corso)
 
 const now = () => Date.now();
@@ -27,7 +28,7 @@ const SRC = { actv: 'ACTV', telegram: 'Telegram', both: 'ACTV · Telegram', auto
 
 // periodo in forma breve e precisa: "ven 30 ott, 8:30–12:00", "ven 30 ott dalle 8:30 fino al termine", "dal sab 31 ott al dom 1 nov"
 function validity(a) {
-  if (a.source === 'auto') return 'In base alla marea';
+  if (a.source === 'auto') return a.fog ? 'In base alle misure di visibilità' : 'In base alla marea';
   if (a.resolved) return `Risolto alle ${hmOf(a.published)}`;
   const up = a.updated ? ' · aggiornato' : '';
   if (!a.dated) return `Pubblicato ${fmt(a.published)}${up}`;
@@ -49,6 +50,17 @@ function waterSrc(w) {
   const p = [w.measured != null ? `misurato ora ${w.measured} cm` : null, w.forecast ? `previsto ${w.forecast.cm} cm alle ${hmOf(w.forecast.ts)}` : null,
     w.official != null ? `avviso ufficiale ${w.official} cm` : w.confirmed ? 'confermato da avviso ufficiale' : null].filter(Boolean);
   return p.length ? `<span class="av-wsrc muted">${esc(p.join(' · '))}</span>` : '';
+}
+const fogEvidence = f => [
+  f.confirmed ? 'Modifiche comunicate da ACTV' : 'Possibili modifiche dedotte dal piano ACTV',
+  f.basis === 'telegram' && f.threshold ? `soglia dal messaggio: sotto ${f.threshold} m` :
+    f.basis === 'sensors' && f.threshold ? `soglia stimata da vePORTO: sotto ${f.threshold} m` : 'soglia operativa da verificare'
+].join(' · ');
+const planList = rows => `<ul>${rows.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+function planHtml(title, source, details, url) {
+  const link = safeUrl(url);
+  return `<div class="av-plan"><strong>${esc(title)}</strong>${source}${details}${link ?
+    `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Servizi di navigazione previsti</a> · verifica sempre l'avviso ufficiale.` : ''}</div>`;
 }
 function reindex() {
   byStop.clear(); byLine.clear();
@@ -82,7 +94,7 @@ export function forJourney({ lines = [], stops = [], fromMs, toMs }, t = now()) 
     if (a.resolved || a.effect === 'resolved') continue;
     const strike = a.effect === 'strike';
     if (a.general && !strike) {
-      if (!genRilevante(a)) continue;
+      if (!genRilevante(a) || (a.fog && !lines.some(l => l.s === 'nav') && !stops.some(id => id.startsWith('nav:')))) continue;
       if (a.dated || a.source === 'auto' ? !overlaps(a, fromMs, toMs) : !(a.from <= t && a.to >= t && fromMs <= t + 3 * 3600e3 && a.to >= fromMs)) continue;
       out.push({ ...a, generale: true }); continue;
     }
@@ -124,8 +136,8 @@ export const waterAlertId = () => { const l = (data?.items || []).filter(a => a.
 // riga cliccabile (pannello fermata e pannello mezzo): apre l'avviso nella finestra. "only" = linee da citare (quelle della fermata o del mezzo)
 export const rowHtml = (a, only = null) => {
   const ls = (a.lines || []).filter(l => !only || only.has(lineKey(l.s, l.n))).map(l => l.n);
-  const ln = a.generale ? 'Tutta la rete · ' : ls.length ? `${ls.length === 1 ? 'Linea' : 'Linee'} ${ls.slice(0, 4).join(', ')}${ls.length > 4 ? '…' : ''} · ` : '';
-  return `<button type="button" class="alert-row" data-av="${esc(a.id)}" data-sev="${esc(a.severity || 'warning')}">${sevIcon(a)}<span>${effTag(a)}<b>${esc(a.title)}</b><small>${esc(ln + validity(a))} · tocca per leggere</small></span></button>`;
+  const ln = a.generale ? (a.fog ? 'Navigazione · ' : 'Tutta la rete · ') : ls.length ? `${ls.length === 1 ? 'Linea' : 'Linee'} ${ls.slice(0, 4).join(', ')}${ls.length > 4 ? '…' : ''} · ` : '';
+  return `<button type="button" class="alert-row" data-av="${esc(a.id)}" data-sev="${esc(a.severity || 'warning')}">${sevIcon(a)}<span>${effTag(a)}<b>${esc(a.title)}</b><small>${esc(ln + (a.fog ? fogEvidence(a.fog) + ' · ' : '') + validity(a))} · tocca per leggere</small></span></button>`;
 };
 export const keyOf = lineKey;
 
@@ -178,29 +190,56 @@ export function strikeNoteHtml(a, ctx = 'orari') {
 }
 
 function render() {
-  const items = data?.items || [], act = items.filter(isActive), up = items.filter(a => !isActive(a));
+  const items = (data?.items || []).filter(a => !a.fog || a.to >= now()), act = items.filter(isActive), up = items.filter(a => !isActive(a));
   cnt.textContent = act.length ? String(act.length) : ''; cnt.hidden = !act.length;
   const label = act.length ? `Avvisi di servizio: ${act.length} in corso` : 'Avvisi di servizio: nessuno in corso';
   btn.setAttribute('aria-label', label); btn.title = label;
   if (card.hidden) return;
+  const status = $('avvisi-status');
+  const latest = items.reduce((t, a) => Math.max(t, a.published || 0), 0);
+  const summary = !data ? (err ? 'Avvisi non disponibili' : 'Caricamento avvisi') :
+    `${label}${latest ? `. Ultimo avviso ${fmt(latest)}` : ''}${data.stale || data.salvati || err ? '. Dati salvati o parziali' : ''}${act.filter(a => a.fog).map(a => `. Piano Nebbia aggiornato alle ${hmOf(a.published)}`).join('')}`;
+  if (status.textContent !== summary) status.textContent = summary;
   if (!data) { body.innerHTML = err ? `<p class="av-note">Avvisi non disponibili: ${esc(err)}</p>` : 'Caricamento…'; return; }
   const item = a => {
     const links = [safeUrl(a.url) && `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${/^https:\/\/(t|telegram)\.me\//.test(a.url) ? 'Apri il messaggio' : 'Leggi l\'avviso completo'}</a>`,
       a.tgUrl && a.tgUrl !== a.url && safeUrl(a.tgUrl) && `<a href="${esc(a.tgUrl)}" target="_blank" rel="noopener noreferrer">Messaggio Telegram</a>`].filter(Boolean).join('');
-    return `<article class="av${a.id === highlight ? ' hl' : ''}${a.resolved ? ' ok' : ''}" id="av-${esc(a.id)}"><div class="av-top"><span class="av-src">${a.resolved ? icon('check', 'sm') : ''}${esc(SRC[a.source] || '')}</span>${effTag(a)}<span class="av-when">${esc(validity(a))}</span></div>`
+    const source = a.fog && a.source === 'auto' ? 'Stimato da vePORTO' : SRC[a.source] || '';
+    return `<article class="av${a.id === highlight ? ' hl' : ''}${a.resolved ? ' ok' : ''}" id="av-${esc(a.id)}" tabindex="-1"><div class="av-top"><span class="av-src">${a.resolved ? icon('check', 'sm') : ''}${esc(source)}</span>${effTag(a)}<span class="av-when">${esc(validity(a))}</span></div>`
       + `<h3>${esc(a.title)}</h3>${a.text ? `<p>${esc(a.text)}</p>` : ''}`
-      + (a.water ? `<div class="av-plan"><strong>Piano acqua alta ACTV per +${esc(a.water.level)} cm</strong>${waterSrc(a.water)}<ul>${(a.water.plan || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul><a href="${esc(a.water.url)}" target="_blank" rel="noopener noreferrer">Servizi di navigazione previsti</a> · verifica sempre l'avviso ufficiale.</div>` : '')
+      + (a.water ? planHtml(`Piano acqua alta ACTV per +${a.water.level} cm`, waterSrc(a.water), planList(a.water.plan || []), a.water.url) : '')
+      + (a.fog ? fogHtml(a.fog) : '')
       + ((a.lines || []).length ? `<div class="av-lines"><span class="muted">Linee</span>${a.lines.map(l => badge(l.n, l.c, l.s)).join('')}</div>` : '')
       + ((a.stopNames || []).length ? `<div class="av-stops"><span class="muted">${a.stopNames.length === 1 ? 'Fermata' : 'Fermate'} ${icon('warn', 'sm')}</span>${a.stopNames.map(s => `<span class="av-stop">${srcIcon(s.s, 'sm')}${esc(s.n)}</span>`).join('')}</div>` : '')
       + (okSc(a) ? (scLinks(a) ? `<ul class="st-links">${scLinks(a)}</ul>` : '') + scUpdHtml(a) : '')
       + (links && !okSc(a) ? `<div class="av-links">${links}</div>` : '') + '</article>';
   };
-  body.innerHTML = (data.salvati ? `<p class="av-note" role="status"><b>Senza connessione: avvisi salvati</b> alle ${new Date(data.salvati).toLocaleString('it-IT', { timeZone: 'Europe/Rome', weekday: 'short', hour: '2-digit', minute: '2-digit' })}. Potrebbero essere cambiati.</p>` : '')
-    + (data.stale && !data.salvati ? '<p class="av-note" role="status">Gli avvisi non si aggiornano da un po\': potrebbero non essere completi.</p>' : '')
+  const html = (data.salvati ? `<p class="av-note"><b>Senza connessione: avvisi salvati</b> alle ${new Date(data.salvati).toLocaleString('it-IT', { timeZone: 'Europe/Rome', weekday: 'short', hour: '2-digit', minute: '2-digit' })}. Potrebbero essere cambiati.</p>` : '')
+    + ((data.stale || err) && !data.salvati ? '<p class="av-note">Gli avvisi non si aggiornano da un po\': potrebbero non essere completi.</p>' : '')
     + (act.length ? `<h2 class="av-h">In corso</h2>${act.map(item).join('')}` : '<p class="muted pad">Nessun avviso in corso.</p>')
     + (up.length ? `<h2 class="av-h">In arrivo</h2>${up.map(item).join('')}` : '')
     + '<p class="tide-foot">Fonti: notizie del sito ACTV e canale Telegram ufficiale «AVM/Actv Venezia». Raccolta automatica: per le informazioni ufficiali fa fede il sito ACTV.</p>';
-  if (highlight) { const el = body.querySelector('.hl'); if (el) el.scrollIntoView({ block: 'start' }); }
+  if (renderedHtml === html) return;
+  const focus = document.activeElement;
+  const articleId = body.contains(focus) ? focus.closest('article')?.id : null;
+  const href = focus?.getAttribute('href');
+  body.innerHTML = html;
+  renderedHtml = html;
+  if (articleId) {
+    const article = $(articleId);
+    const link = href && [...(article?.querySelectorAll('a') || [])].find(a => a.getAttribute('href') === href);
+    (link || article || card).focus({ preventScroll: true });
+  }
+}
+function fogHtml(fog) {
+  const readings = (fog.sensors || []).map(x => `<li>${esc(x.name)} · ${x.state === 'unavailable' ? 'dato non disponibile' :
+    `${esc(x.m)} m alle ${esc(fmt(x.at))}${x.state === 'stale' || Date.now() - x.at > 30 * 60e3 ? ' (ultima lettura, non recente)' : ''}`}</li>`).join('');
+  const sections = (fog.sections || []).map(s => `<p><b>Sotto ${esc(s.threshold)} m</b></p>${planList(s.rows)}`).join('');
+  const updates = (fog.updates || []).map(u => `<li>${esc(fmt(u.at))} · ${esc(u.text)}${safeUrl(u.url) ? ` <a href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Messaggio Telegram</a>` : ''}</li>`).join('');
+  const details = `
+    <p><b>Visibilimetri vePORTO</b></p><ul>${readings}</ul>
+    ${sections}${updates ? `<p><b>Messaggi precedenti</b></p><ul>${updates}</ul>` : ''}`;
+  return planHtml('Piano Nebbia ACTV', `<span class="av-wsrc muted">${esc(fogEvidence(fog))}</span>`, details, fog.url);
 }
 // SENZA RETE: ultimi avvisi validi salvati nel telefono (24 ore al massimo), mostrati con l'ora del salvataggio
 const SALVA = 'tpl.avvisi', MAX_SALVATI = 24 * 3600e3;
@@ -224,16 +263,27 @@ function position() {                                                // allineat
 }
 export const isOpen = () => !card.hidden;
 export function open(id = null, beforeOpen) {
+  const trigger = document.activeElement;
   if (beforeOpen) beforeOpen();
-  highlight = id; card.hidden = false; btn.setAttribute('aria-expanded', 'true'); render(); position(); card.focus({ preventScroll: true }); load();
+  opener = trigger instanceof HTMLElement && trigger !== document.body && !card.contains(trigger) ? trigger : btn;
+  highlight = id; card.hidden = false; btn.setAttribute('aria-expanded', 'true'); render(); position();
+  const item = id && $(`av-${id}`);
+  if (item) item.scrollIntoView({ block: 'nearest' });
+  (item || card).focus({ preventScroll: true }); load();
 }
-export function close() { if (card.hidden) return; card.hidden = true; highlight = null; btn.setAttribute('aria-expanded', 'false'); }
+let opener = null;
+export function close() {
+  if (card.hidden) return;
+  const restore = card.contains(document.activeElement);
+  card.hidden = true; highlight = null; btn.setAttribute('aria-expanded', 'false');
+  if (restore) (opener?.getClientRects().length ? opener : btn).focus({ preventScroll: true });
+}
 let before = () => {};
 export function init(beforeOpen, changed) {
   before = beforeOpen || before; onChange = changed || onChange;
   seguiScheda(card, position);
   btn.onclick = () => (card.hidden ? open(null, before) : close());
-  $('avvisi-close').onclick = () => { close(); btn.focus(); };
+  $('avvisi-close').onclick = close;
   window.addEventListener('resize', () => { if (!card.hidden) position(); });
   load(); timer = setInterval(() => { if (!document.hidden) load(); }, 120000);
 }

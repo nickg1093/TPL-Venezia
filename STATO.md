@@ -1,5 +1,12 @@
 # STATO DEL PROGETTO — da leggere per primo in ogni nuova conversazione
 
+## Aggiornamento del 1 dicembre 2026
+
+- Marea: CPSM come prima scelta per livello e previsione. Il livello passa a ISPRA, poi al riquadro ACTV. Gli estremali passano dal bollettino CPSM al riquadro ACTV. Il livello ACTV ha l'ora di consultazione, perché il riquadro non indica l'ora della misura.
+- Nebbia: le comunicazioni del canale Telegram alimentano un avviso unico, con ripristino esplicito o scadenza dopo sei ore. In assenza di comunicati, letture recenti sotto soglia generano un avviso stimato. Il piano ufficiale fornisce tratte e linee, vePORTO fornisce le letture locali. Gli avvisi specifici mantengono le proprie validità e lo storico originale.
+- Pianificatore: le tratte riportano giorno civile e giorno di servizio. Una ricerca a cavallo della mezzanotte carica il giorno adiacente con la sua versione GTFS quando cambia, mantenendo le stime in tempo reale legate all'istanza corretta.
+- Pubblicazione: prima del deploy manuale verificare localmente `/api/tide`, `/api/avvisi`, la home e la PWA offline. Dopo il deploy ripetere i controlli sull'URL pubblico. Il servizio TPL non compare nei workspace Render collegati alla sessione di verifica.
+
 Aggiornato il **24/11/2026** (v34 su `main` e sul ramo `audit-v34`, pubblicata su GitHub il 24/11 alle 23:14: audit funzionale, avvisi chiari su fermate sospese e corse incerte, controlli sul campo con la posizione, correzione di `dati.yml`; deploy su Render fatto dall'utente; vedi PASSAGGIO_CONSEGNE.md §9 quater e `tests/collaudo/RAPPORTO.md`). Questo file dice dove siamo, come si lavora e dove guardare.
 I dettagli stanno in **README.md** (riferimento completo, con sezioni numerate) e **CRITERI.md** (regole obbligatorie): qui non si ripetono,
 si indica la sezione. Chi modifica il progetto aggiorna anche questo file (sezioni 5, 8 e 9).

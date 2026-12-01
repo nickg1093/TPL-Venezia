@@ -237,13 +237,13 @@ test('«People Mover» in un elenco di reti (sciopero, personale) non diventa la
 });
 
 test('testi leggibili: titoli tutti maiuscoli resi normali (sigle, numeri romani, linee, nomi dopo via/San); niente emoji né indirizzi nel testo', () => {
-  const A = require('../avvisi'), now = Date.now();
+  const A = require('../avvisi'), now = Date.parse('2026-11-25T10:00:00+01:00');
   A.setContext(() => ({ known: K(['24', 'T1']), byName: new Map([['mestre centro', ['aut:1']], ['lido s m e', ['nav:2']]]) }));
   A._load({
     rss: [{ key: 'rss:1', title: 'MESTRE - CHIUSURA DI VIA PIO X: LINEA T1 E BUS ACTV DEVIATI AL LIDO', url: 'https://actv.avmspa.it/it/content/x1', text: 'dal 10 al 30 novembre 2026', pubMs: now - 3600e3 }],
     tg: [{ key: 'tg:5', id: 5, text: '⚠️ #muoversivenezia | Mestre\n\n👉 Linea 24 deviata fino al 30 novembre 2026. tutte le info 🔗 https://actv.avmspa.it/it/content/x2 ✅ grazie', links: [], pubMs: now - 600e3, url: 'https://t.me/muoversivenezia/5' }]
   });
-  const r = A.getAvvisi().items, a = r.find(x => x.source === 'actv'), t = r.find(x => x.source === 'telegram');
+  const r = A.build(now), a = r.find(x => x.source === 'actv'), t = r.find(x => x.source === 'telegram');
   assert.equal(a.title, 'Mestre - Chiusura di via Pio X: Linea T1 e bus ACTV deviati al Lido');
   assert.doesNotMatch(t.text, /https?:|[\u{1F300}-\u{1FAFF}✅⚠]/u); assert.match(t.text, /Linea 24 deviata fino al 30 novembre 2026\./);
   A._load({});

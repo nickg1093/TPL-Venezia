@@ -2,10 +2,10 @@
 <html lang="it" data-theme="light">
 <head>
 <meta charset="utf-8">
-<!-- Zoom con due dita bloccato (scelta del progetto, vedi PASSAGGIO_CONSEGNE): sostituito da «Dimensione del testo». Da rivalutare per WCAG 1.4.4 (testo al 200%): vedi tests/collaudo/RAPPORTO.md. -->
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Venezia TPL live</title>
-<meta name="description" content="Autobus, tram e vaporetti di Venezia in tempo reale, con livello e tendenza della marea.">
+<meta name="description" content="Autobus, tram e vaporetti di Venezia e Mestre in tempo reale. Pianifica un viaggio, consulta gli avvisi ACTV e le previsioni di marea.">
+<link rel="canonical" href="https://veneziatpl.onrender.com/">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -111,7 +111,8 @@
 
   <section id="avvisi" class="card" role="dialog" aria-modal="false" aria-labelledby="avvisi-title" tabindex="-1" hidden>
     <header class="card-h"><h2 id="avvisi-title">Avvisi di servizio</h2><button id="avvisi-close" class="ibtn sm" type="button" aria-label="Chiudi avvisi"><svg class="ic" aria-hidden="true"><use href="/icons/sprite.svg#i-close"/></svg></button></header>
-    <div id="avvisi-body" aria-live="polite">Caricamento…</div>
+    <span id="avvisi-status" class="sr-only" role="status" aria-atomic="true"></span>
+    <div id="avvisi-body">Caricamento…</div>
   </section>
 
 

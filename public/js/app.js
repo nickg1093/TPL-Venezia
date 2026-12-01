@@ -862,7 +862,9 @@ function showTrip(e) {
 async function loadTrip() {
   const e = current; if (!e || e.t !== 'trip' || !e.v.tripId) return;
   try {
-    const d = await api(`/api/trip?id=${encodeURIComponent(e.v.src + ':' + e.v.tripId)}&mode=${mode}${e.v.key ? '&veh=' + encodeURIComponent(e.v.key) : ''}${schedQS()}`);
+    const query = e.planTrip ? `&mode=${e.planTrip.date ? 'sched' : 'live'}${e.planTrip.date ? `&date=${e.planTrip.date}&secs=${e.planTrip.secs}` : ''}`
+      : `&mode=${mode}${schedQS()}`;
+    const d = await api(`/api/trip?id=${encodeURIComponent(e.v.src + ':' + e.v.tripId)}${e.v.key ? '&veh=' + encodeURIComponent(e.v.key) : ''}${query}`);
     if (d.error) throw new Error(d.error);
     if (current !== e) return;
     lastTrip = d; renderTrip(!e.drawn); e.drawn = true; riuscito('trip');
@@ -1424,10 +1426,14 @@ Plan.init({
   allStops: () => stops, me: () => meLL, isOpen: () => current?.t === 'plan' && !panel.hidden,
   map, toast, styleOf: (l, c, s) => styleOf(l, c, s), locate: () => { if (!meLL) locator.start(); }, setPick: (on, msg) => setPlanPick(on, msg), fit: fitFree, favChanged: () => { updateFav(); Favs.refresh(); },
   changed: () => { planLayout(); render(); Nav.sync(); },                // pagine del pianificatore, soluzione mostrata: livelli, mezzi e impaginazione
-  openTrip: t => {
-    const v = vehicles.find(c => c.src === t.src && c.tripId === t.tripId && (!t.veh || c.key === t.veh) && !c.co)
+  openTrip: (t, planned) => {
+    const future = t.giornoServizio > localDate().replace(/-/g, '');
+    const date = planned || future ? t.giornoServizio : null;
+    const [h, m] = String(t.da.sched).split(':').map(Number);
+    const planTrip = { date: /^\d{8}$/.test(date || '') ? date : null, secs: h * 3600 + m * 60 };
+    const v = (!planned && !future && vehicles.find(c => c.src === t.src && c.tripId === t.tripId && (!t.veh || c.key === t.veh) && !c.co))
       || { id: null, src: t.src, tripId: t.tripId, routeId: null, line: t.line, label: t.vehicle, headsign: t.headsign, color: t.color };
-    openFromPanel({ t: 'trip', v: vehSnap(v), follow: !!v.id, stop: t.da.id, stopName: stopLabel(t.da.id), seg: { a: t.da.id, b: t.a.id, p: t.pos || null } });
+    openFromPanel({ t: 'trip', v: vehSnap(v), follow: !!v.id, planTrip, stop: t.da.id, stopName: stopLabel(t.da.id), seg: { a: t.da.id, b: t.a.id, p: t.pos || null } });
   }
 });
 function openPlan() {

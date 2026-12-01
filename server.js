@@ -49,8 +49,8 @@ function timeParams(u) {   // { secs, date } già validati; valori invalidi = er
   return { secs, date };
 }
 // GTFS da usare per la data richiesta (modalità "Pianificato"): { G } oppure errore 409 "in caricamento" / nota "nessun GTFS per quella data"
-function gtfsFor(i, date) {
-  const r = live.dataFor(i, date);
+function gtfsFor(i, date, singleDay = false) {
+  const r = live.dataFor(i, date, singleDay);
   if (r.loading) throw fail(409, 'Carico gli orari della data scelta, un momento…');
   if (r.busy) throw Object.assign(fail(503, 'Server occupato: riprovo tra pochi secondi'), { retry: 5 });
   if (r.error) throw Object.assign(fail(503, 'Orari della data scelta non disponibili: ' + r.error), { retry: 30 });
@@ -92,15 +92,25 @@ function planParams(u) {
   const prefs = { mezzi, cambi: cambi == null ? undefined : +cambi, piediMax: pmax == null ? undefined : +pmax, passo: one('passo', ['lento', 'normale', 'veloce']),
     margine: one('margine', ['normale', 'largo']), pref: one('pref', ['equilibrata', 'veloce', 'cambi', 'piedi']), escludi: new Set(routesParam(u, 'escludi', 8)) };
   const piediReale = q(u, 'piedir') === '1' && piediM != null;   // «tutto a piedi» misurato lungo le strade dal telefono
-  return { da, a, secs: t ? t.secs : null, date: t ? t.date : null, piediM, piediReale, entro, prefs, Gs: t ? plannerGtfs(t.date) : null };
+  return { da, a, secs: t ? t.secs : null, date: t ? t.date : null, piediM, piediReale, entro, prefs, ...plannerGtfs(t, entro) };
 }
 // orari per il pianificatore in un'altra data: la stessa versione dei GTFS usata dalla modalità «Programmato» (live.dataFor),
 // in ordine [aut, nav] come in percorso.js. null = orari in uso adesso.
-function plannerGtfs(date) {
-  if (!date || date === require('./calendar').romeYmd()) return null;
-  const Gs = ['aut', 'nav'].map(i => { const r = gtfsFor(i, date); return r.none ? null : r.G; });
+function plannerGtfs(t, entro) {
+  const cal = require('./calendar'), now = cal.romeParts(), date = t?.date || now.ymd;
+  const src = ['aut', 'nav'];
+  const Gs = src.map(i => gtfsFor(i, date).G || null);
   if (!Gs[0] && !Gs[1]) throw fail(404, NO_GTFS);
-  return Gs;
+  const sec = t?.secs ?? now.secs, horizon = percorso.C.HORIZON_S;
+  const other = (entro ? sec < 21600 + horizon : sec < 23400) ? cal.addDays(date, -1) :
+    !entro && sec + horizon >= 86400 ? cal.addDays(date, 1) : null;
+  if (!other) return { Gs };
+  const adjacent = src.map((i, n) => {
+    const hash = live.hashFor(i, other);
+    if (hash && hash === Gs[n]?.meta?.hash) return Gs[n];
+    return hash ? gtfsFor(i, other, true).G || null : null;
+  });
+  return adjacent.some((G, n) => G !== Gs[n]) ? { Gs, feedsByDay: { [other]: adjacent } } : { Gs };
 }
 // "src:id~metri,src:id~metri~r" (fermate vicine al punto scelto, con la distanza calcolata dal telefono: in linea d'aria, oppure
 // con «~r» lungo le strade, sulla rete pedonale scaricata dal CDN: allora il server la usa così com'è)
@@ -569,6 +579,7 @@ async function onRequest(req, res) {
   if (p === '/healthz') { mt.name('/healthz'); return text(res, 200, 'ok'); }
   mt.name(API.has(p) || p === '/api/stream' ? p : p.startsWith('/api/') ? 'altro' : statics.has(p === '/' ? '/index.html' : p) ? (p === '/' || p === '/index.html' ? 'pagina' : 'file') : p.includes('.') ? 'altro' : 'pagina');
   if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && POSTS.has(p))) return text(res, 405, 'Metodo non consentito', { Allow: 'GET, HEAD' });
+  if (p === '/robots.txt') return text(res, 200, 'User-agent: *\nDisallow: /api/\nDisallow: /healthz\n', { 'Cache-Control': 'public, max-age=3600' });
 
   // Blocco progressivo di chi sfora di continuo: SOLO sulle richieste costose (pianificatore, fermate, corse, orari, endpoint riservati).
   // Avvisi di arrivo, flusso dei mezzi, file dell'app e dati leggeri restano sempre serviti: molti utenti possono condividere lo stesso IP

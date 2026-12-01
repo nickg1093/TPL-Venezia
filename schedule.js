@@ -120,7 +120,8 @@ function departures(G, live, stopId, secsParam = null, date = null, state = null
       // Quale istanza della corsa è quella VIVA? Dopo mezzanotte le corse del giorno di servizio precedente hanno orari 24:xx e
       // compaiono con off = 86400: lo stato del tracker porta con sé il proprio giorno (dayOff) e si applica a quella istanza.
       const ps0 = state?.[rawTripId], liveInst = ps0 ? ps0.dayOff === off : off >= 0;
-      const lv0 = liveInst && off >= 0 ? live?.[rawTripId] : null;
+      const update = live?.[rawTripId];
+      const lv0 = liveInst && off >= 0 && (!update?.serviceDate || update.serviceDate === ds) ? update : null;
       const trip = G.trips[rawTripId];
       if (!trip || !serviceActive(G, trip.service, ds)) continue;
       const r = G.routes[trip.route] || {};

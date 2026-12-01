@@ -34,15 +34,20 @@ export function romeMs(ymd, hm) {                                   // '2026-11-
 export const romeYmd = ms => { const t = new Date(ms + romeOff(ms)); return `${t.getUTCFullYear()}-${p2(t.getUTCMonth() + 1)}-${p2(t.getUTCDate())}`; };
 const romeHm = ms => { const t = new Date(ms + romeOff(ms)); return `${p2(t.getUTCHours())}:${p2(t.getUTCMinutes())}`; };
 const HM = /^\d{1,2}:\d{2}$/, YMD = /^\d{4}-\d{2}-\d{2}$/;
+const apiDay = d => /^\d{8}$/.test(d || '') ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : null;
 const ROUTE = /^(nav|aut):[A-Za-z0-9_.:|\-/]{1,60}$/, TRIP = /^(nav|aut):[A-Za-z0-9_.:|\-]{1,100}$/;
 
 // ---- istantanea di una soluzione del pianificatore (quello che serve, niente di più) ----
 // o: soluzione di /api/percorso · date: 'YYYY-MM-DD' del giorno cercato · from/to: punti (come li salva il pianificatore) · nameOf: id -> nome della fermata
 const ll = x => (Number.isFinite(+x?.lat) && Number.isFinite(+x?.lon) && x.lat !== null && x.lon !== null ? { lat: +(+x.lat).toFixed(5), lon: +(+x.lon).toFixed(5) } : {});
 export function snapshot(o, { date, from, to, nameOf = null }) {
-  if (!o || !Array.isArray(o.tratte) || !YMD.test(date || '')) return null;
+  if (!o || !Array.isArray(o.tratte)) return null;
+  date = apiDay(o.giornoPartenza) || date;
+  if (!YMD.test(date || '')) return null;
   let day = 0, prev = null;
-  const at = hm => {                                                // orari in sequenza: dopo mezzanotte si passa al giorno dopo
+  const at = (hm, calendarDay) => {                                  // i dati precedenti al giorno esplicito usano gli orari in sequenza
+    const explicit = apiDay(calendarDay);
+    if (explicit) return romeMs(explicit, hm);
     const [h, m] = String(hm).split(':').map(Number), x = (h % 24) * 60 + m;
     if (prev != null && x < prev - 360) day++;
     prev = x; return romeMs(addDays(date, day), `${p2(h % 24)}:${p2(m)}`);
@@ -52,12 +57,12 @@ export function snapshot(o, { date, from, to, nameOf = null }) {
   for (const t of o.tratte) {
     if (t.tipo === 'piedi') { legs.push({ t: 'w', min: Math.max(0, Math.round(t.min) || 0), to: t.a ? nm(t.a) : null }); continue; }
     if (t.tipo !== 'mezzo' || !t.tripId || !t.da?.id || !t.a?.id) continue;
-    const dm = at(t.da.sched || t.da.exp), am = at(t.a.sched || t.a.exp);
+    const dm = at(t.da.sched || t.da.exp, t.da.giorno), am = at(t.a.sched || t.a.exp, t.a.giorno);
     legs.push({ t: 'r', src: t.src === 'nav' ? 'nav' : 'aut', trip: String(t.tripId).slice(0, 100), line: String(t.line || '').slice(0, 12), color: /^#[0-9a-f]{6}$/i.test(t.color || '') ? t.color : null,
       hs: String(t.headsign || '').slice(0, 80), n: Math.max(1, +t.fermate || 1), pos: Array.isArray(t.pos) ? t.pos.slice(0, 2).map(Number) : null,
       da: { id: t.da.id, name: nm(t.da), hm: t.da.sched || '', ms: dm, ...ll(t.da) }, a: { id: t.a.id, name: nm(t.a), hm: t.a.sched || '', ms: am, ...ll(t.a) } });
   }
-  const arriveMs = at(o.arrivi), rides = legs.filter(l => l.t === 'r');
+  const arriveMs = at(o.arrivi, o.giornoArrivo), rides = legs.filter(l => l.t === 'r');
   if (!rides.length) return null;
   const id = (date + '|' + rides.map(r => r.src + r.trip + '@' + r.da.id).join('>')).replace(/[^A-Za-z0-9_|>@:.-]/g, '').slice(0, 300);
   // famiglia (linee e fermate di salita/discesa) e linee: servono a ritrovare la stessa proposta tra gli «altri orari» (v33.2)

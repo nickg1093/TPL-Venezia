@@ -42,6 +42,16 @@ test('orari di Venezia: ora solare e legale, indipendenti dal fuso del dispositi
   const s = V.snapshot(night, { date: '2026-11-16', from: FROM, to: TO });
   assert.equal(new Date(s.legs[0].a.ms).toISOString(), '2026-11-16T23:15:00.000Z');
   assert.equal(new Date(s.arriveMs).toISOString(), '2026-11-16T23:20:00.000Z');
+  const withDates = {
+    ...night, giornoPartenza: '20261116', giornoArrivo: '20261117',
+    tratte: [{ ...night.tratte[0], da: { ...night.tratte[0].da, giorno: '20261116' },
+      a: { ...night.tratte[0].a, giorno: '20261117' } }]
+  };
+  const by = V.snapshot(withDates, { date: '2026-11-17', from: FROM, to: TO });
+  assert.equal(by.date, '2026-11-16');
+  assert.equal(by.leaveMs, s.leaveMs);
+  assert.equal(by.arriveMs, s.arriveMs);
+  assert.equal(by.legs[0].a.ms, s.legs[0].a.ms);
 });
 
 test('fasi del viaggio: esci, linea, a bordo, scendi, cambio (anche a rischio con il tempo reale), ultimo tratto, arrivo', async () => {

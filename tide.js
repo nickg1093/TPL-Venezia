@@ -5,14 +5,15 @@
 //   previsione.json estremi (alte/basse) previsti, in cm, riferiti a Punta Salute
 // RISERVA: ISPRA – Servizio Laguna di Venezia, rete mareografica RMLV (www.venezia.isprambiente.it/dati/Dati2.xml, ultimo valore di
 //   ogni stazione, in cm sullo ZMPS, ORA SOLARE). Si usa per il livello quando il portale del Comune non risponde o è fermo: dal 26/11/2026
-//   il firewall del Comune respinge le richieste dai server cloud (Render, GitHub). Le previsioni restano solo quelle del Centro Maree.
+//   il firewall del Comune può respingere le richieste dai server cloud. Per le previsioni, il riquadro ACTV interviene dopo i canali CPSM.
 // Stazione ufficiale per Venezia dal 2002: "Punta Salute Canal Grande" (ID 1025).
 // Il livello è riferito allo zero mareografico di Punta della Salute (ZMPS).
 
 const {withReserve,enabled:hubEnabled}=require('./hub-reserve');
 const {readHistory}=require('./hub-history');
 const {boundedWait}=require('./bounded-wait');
-const {forecastTime,selectForecast}=require('./forecast-contract');
+const {selectForecast}=require('./forecast-contract');
+const FORECAST=require('./tide-forecast');
 const BASE = 'https://dati.venezia.it/sites/default/files/dataset/opendata/';
 const { cpsmGate, createSourceGate } = require('./cpsm-access');
 const WEB_FORECAST=require('./cpsm-web-forecast');
@@ -25,6 +26,7 @@ const ISPRA_URL = 'https://www.venezia.isprambiente.it/dati/Dati2.xml', ISPRA_ST
 const SOURCES = {
   cpsm: { name: 'Centro Previsioni e Segnalazioni Maree – Comune di Venezia', license: 'CC BY', url: 'https://dati.venezia.it/?q=content/cpsm-dati-meteomarini-laguna-e-litorale-veneziano' },
   cpsmWeb: {name:'Centro Maree · bollettino web (riserva)',license:'CC BY-NC-SA 3.0 IT',licenseUrl:WEB_FORECAST.LICENSE_URL,url:WEB_FORECAST.URL},
+  actv: { name: 'ACTV · Servizio marea (riserva)', url: FORECAST.ACTV_URL },
   ispra: { name: 'ISPRA – Servizio Laguna di Venezia, rete mareografica RMLV', license: 'CC BY 4.0', url: 'https://www.venezia.isprambiente.it/rete-meteo-mareografica' }
 };
 const MAIN = { id: '1025', name: 'Punta Salute Canal Grande' }, FALLBACK = ['1045', '1029'];   // Giudecca, Misericordia
@@ -78,6 +80,7 @@ async function boundedText(res, max) {
   finally {if(!complete)await reader.cancel().catch(()=>{});reader.releaseLock();}
   return Buffer.concat(chunks,size).toString('utf8');
 }
+const readActv = FORECAST.createActvReader(HEADERS, boundedText);
 // ISPRA Dati2.xml -> { id, name, cm, ts, src: 'ispra' } della stazione di Punta della Salute (marea), oppure null.
 // ISPRA measurements use fixed solar time, as in Intranet-BIS. Never shift future timestamps.
 function parseIspra(xml, now = Date.now()) {
@@ -189,11 +192,43 @@ async function getJson(name) {
   },0);
 }
 
+let forecastBusy = null, nextForecast = 0;
+const latestForecastIssue = new Map();
+function refreshForecast() {
+  if (forecastBusy) return forecastBusy;
+  if (Date.now() < nextForecast) return;
+  forecastBusy = (async () => {
+    const accept = (data, origin) => {
+      if (data.issue < (latestForecastIssue.get(origin) || 0)) throw Error('Emissione precedente');
+      latestForecastIssue.set(origin, data.issue);
+      Object.assign(S, { forecast: data.points, forecastAt: Date.now(), forecastOkAt: data.issue,
+        forecastOrigin: origin, forecastErr: null, raw: data.raw || null });
+    };
+    try {
+      const validate = rows => ({ ...FORECAST.normalize(rows), raw: rows.slice(0, 4) });
+      accept(await withReserve(async () => validate(await getJson('previsione.json')), BASE + 'previsione.json',
+        { parse: body => validate(JSON.parse(body)) }), 'cpsm');
+      nextForecast = Date.now() + FORECAST_TTL;
+      return;
+    } catch (e) { S.forecastErr = e.message; }
+    try {
+      const web = await readWebForecast();
+      accept(FORECAST.normalize(web.rows), 'cpsmWeb');
+    } catch (e) {
+      S.forecastErr += '; ' + e.message;
+      try { accept(FORECAST.normalize((await readActv()).rows), 'actv'); }
+      catch (actvError) { S.forecastErr += '; ' + actvError.message; }
+    }
+    nextForecast = Date.now() + 120000;
+  })().finally(() => { forecastBusy = null; });
+  return forecastBusy;
+}
+
 let busy = null;
 async function refresh(force = false) {
   const now = Date.now();
   if (busy) return busy;
-  if (!force && now - S.levelAt < LEVEL_TTL) return;
+  if (!force && now - S.levelAt < LEVEL_TTL) return refreshForecast();
   busy = (async () => {
     let st = [], cpsmErr = null;
     try { st = await withReserve(async()=>{const rows=await getJson('livello.json'), parsed=parseLevels(rows);if(hubEnabled()&&!selectCpsmLevel(parsed))throw Error('Misura CPSM non recente');return parsed;},BASE+'livello.json',{parse:body=>{const parsed=parseLevels(JSON.parse(body));if(!selectCpsmLevel(parsed))throw Error('Misura Hub non recente');return parsed;}}); } catch (e) { cpsmErr = e; }
@@ -203,32 +238,22 @@ async function refresh(force = false) {
     if (!pick) {
       try { const valid=isp=>{if(!isp||Date.now()-isp.ts>ISPRA_STALE_MS||isp.ts>Date.now()+5*60e3)throw Error('Misura ISPRA non recente');return isp;};pick=await withReserve(async()=>valid(await getIspra()),ISPRA_URL,{maxBytes:2000000,parse:body=>valid(parseIspra(body))}); S.ispraErr = null; } catch (e) { S.ispraErr = e.message; }
     }
+    if (!pick && (!S.level || S.level.src === 'actv' || now - S.level.ts > ISPRA_STALE_MS)) {
+      try {
+        const actv = await readActv();
+        if (actv.cm != null) pick = { id: 'actv-salute', name: 'Punta della Salute (ACTV)',
+          cm: actv.cm, ts: actv.checked, src: 'actv' };
+      } catch { /* conserva l'ultima lettura nota */ }
+    }
     try {
       if (!pick) throw new Error([cpsmErr && cpsmErr.message, S.ispraErr].filter(Boolean).join('; ') || 'livello non disponibile');
-      if(S.level && S.level.ts>pick.ts) pick=S.level;
+      if(S.level && S.level.ts>pick.ts && (S.level.src !== 'actv' || pick.src === 'actv')) pick=S.level;
       else S.level = { ...pick, others: pick.src === 'cpsm' ? st.filter(s => s.cm != null && s.id !== pick.id && s.ts<=Date.now()+5*60e3 && Date.now()-s.ts<=STALE_MS).map(({ id, name, cm }) => ({ id, name, cm })) : [] };
       S.levelAt = Date.now(); S.err = null; S.cpsmErr = cpsmErr ? cpsmErr.message : null;
-      if (!S.hist.length || S.hist[S.hist.length - 1].t < pick.ts) S.hist.push({ t: pick.ts, cm: pick.cm });   // una lettura per istante, in ordine
+      if (pick.src !== 'actv' && (!S.hist.length || S.hist[S.hist.length - 1].t < pick.ts)) S.hist.push({ t: pick.ts, cm: pick.cm });
       S.hist = S.hist.filter(p => p.t >= pick.ts - HIST_MS);
     } catch (e) { S.err = e.message; }
-    if (Date.now() - S.forecastAt > FORECAST_TTL) {
-      try {
-        const validate=j=>{const points=parseForecast(j),checked=Date.now();const issue=Math.max(0,...j.map(row=>forecastTime(row?.DATA_PREVISIONE ?? row?.data_previsione ?? row?.emissione)||0));if(!points.some(p=>p.ts>checked)||(issue&&(issue>checked+5*60e3||checked-issue>72*3600e3))||(S.forecastIssue&&issue<S.forecastIssue))throw Error('Previsione ufficiale non valida o precedente');return {j,points,checked,issue};};
-        const {j,points,checked,issue}=await withReserve(async()=>validate(await getJson('previsione.json')),BASE+'previsione.json',{parse:body=>validate(JSON.parse(body))});
-        S.raw=j.slice(0,4);S.forecast=points;S.forecastAt=checked;S.forecastOrigin='json';
-        if(issue){S.forecastIssue=issue;S.forecastOkAt=issue;} else if(!S.forecastOkAt)S.forecastOkAt=checked;
-      }
-      catch (e) {
-        try {
-          const web=await readWebForecast();
-          if(S.forecastIssue && web.issue<S.forecastIssue)throw Error('Bollettino web precedente');
-          S.forecast=web.rows.map(row=>({type:row.TIPO_ESTREMALE,cm:row.VALORE,ts:Date.parse(row.DATA_ESTREMALE)}));
-          S.forecastIssue=S.forecastOkAt=web.issue;S.forecastOrigin='web';
-        } catch { /* conserve the last valid official bulletin */ }
-        // Keep checking the primary; the web reader has its own five-minute cache.
-        S.forecastAt=Date.now()-FORECAST_TTL+120000;
-      }
-    }
+    await refreshForecast();
   })().finally(() => { busy = null; });
   return busy;
 }
@@ -237,10 +262,13 @@ async function refresh(force = false) {
 function snapshot(ahead = 12 * 3600e3) {
   const lv = S.level; if (!lv) return null;
   const now = Date.now(), peaks = validForecast(now).filter(f => f.type === 'max' && f.ts > now - 30 * 60e3 && f.ts < now + ahead).sort((a, b) => b.cm - a.cm);
-  return { cm: lv.cm, ts: lv.ts, stale: now - lv.ts > 45 * 60e3, peak: peaks[0] ? { cm: peaks[0].cm, ts: peaks[0].ts } : null };
+  return { cm: lv.cm, ts: lv.ts, stale: lv.src === 'actv' || now - lv.ts > 45 * 60e3, peak: peaks[0] ? { cm: peaks[0].cm, ts: peaks[0].ts } : null };
 }
 
-function validForecast(now) { return S.forecastOkAt && now-S.forecastOkAt<=72*3600e3 && now-S.forecastOkAt>=-5*60e3 ? S.forecast : []; }
+function validForecast(now) {
+  return S.forecastOkAt && now - S.forecastOkAt <= 72 * 3600e3 && now - S.forecastOkAt >= -5 * 60e3 &&
+    S.forecast.some(p => p.ts > now) ? S.forecast : [];
+}
 
 // Risposta per il client
 async function getTide({ debug = false, maxWaitMs=null } = {}) {
@@ -251,21 +279,22 @@ async function getTide({ debug = false, maxWaitMs=null } = {}) {
   const forecast=validForecast(now);
   const next = forecast.filter(f => f.ts > now - 5 * 60e3).slice(0, 4);
   const old = now - lv.ts > TREND_MAX_AGE_MS;                         // dato vecchio: la tendenza «osservata» di allora non vale più
-  let trend = old ? null : trendOf(S.hist);
+  let trend = old || lv.src === 'actv' ? null : trendOf(S.hist);
   if (!trend && next.length) trend = { dir: next[0].type === 'max' ? 'up' : 'down', rate: null, basis: 'previsione' };   // senza storia: direzione dal prossimo estremo
   const out = {
     station: lv.name, cm, ts: lv.ts, ageMin: Math.max(0, Math.round((now - lv.ts) / 60000)), stale: now - lv.ts > (lv.src === 'ispra' ? ISPRA_STALE_MS : STALE_MS),
     category: categoryOf(cm), trend,
     // stato della fonte (senza dettagli tecnici): il client spiega perché il dato è vecchio
-    fonte: S.err ? { ok: false, motivo: B.status ? 'bloccata' : 'non disponibile', da: B.since } : { ok: true, riserva: lv.src === 'ispra' }, next: next.map(n => ({ ...n, cat: categoryOf(n.cm).key })),
+    fonte: S.err ? { ok: false, motivo: B.status ? 'bloccata' : 'non disponibile', da: B.since } : { ok: true, riserva: lv.src !== 'cpsm' }, next: next.map(n => ({ ...n, cat: categoryOf(n.cm).key })),
     history: S.hist.map(p => [p.t, p.cm]),
     // grafico: 6 ore osservate (storia raccolta dal server) + 18 ore previste (curva ricavata dagli estremi previsti)
     chart: { from: now - HIST_MS, to: now + AHEAD_MS, now, observed: S.hist.map(p => [p.t, p.cm]), forecast: buildCurve(forecast, S.hist, now),
       extremes: forecast.filter(f => f.ts > now - HIST_MS && f.ts < now + AHEAD_MS).map(f => ({ type: f.type, cm: f.cm, ts: f.ts })) },
-    source: SOURCES[lv.src] || SOURCES.cpsm, restored: Boolean(lv.restored),
-    forecastSource: S.forecastOrigin==='web' ? SOURCES.cpsmWeb : SOURCES.cpsm, forecastAgeMin: S.forecastOkAt ? Math.round((now - S.forecastOkAt) / 60000) : null
+    source: SOURCES[lv.src] || SOURCES.cpsm, restored: Boolean(lv.restored), consulted: lv.src === 'actv',
+    forecastSource: forecast.length ? SOURCES[S.forecastOrigin] || SOURCES.cpsm : null,
+    forecastAgeMin: forecast.length ? Math.max(0, Math.round((now - S.forecastOkAt) / 60000)) : null
   };
-  if (debug) out.debug = { forecastParsed: S.forecast.length, rawSample: S.raw, error: S.err, cpsm: S.cpsmErr, ispra: S.ispraErr, pausa: B.until > now ? Math.round((B.until - now) / 1000) : 0 };
+  if (debug) out.debug = { forecastParsed: S.forecast.length, forecastError: S.forecastErr, rawSample: S.raw, error: S.err, cpsm: S.cpsmErr, ispra: S.ispraErr, pausa: B.until > now ? Math.round((B.until - now) / 1000) : 0 };
   return out;
 }
 

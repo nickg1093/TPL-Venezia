@@ -70,6 +70,42 @@ test('dopo mezzanotte: corse del giorno di servizio precedente (orari 24:xx)', (
   percorso.init({ G: i => (i === 'aut' ? aut : nav), state: () => ({}), live: () => ({}), serviceActive: () => true, rows: () => [] });
 });
 
+test('a mezzanotte usa il GTFS del giorno di servizio anche con versioni sovrapposte', () => {
+  const day = '20261224', previous = '20261223', next = '20261225';
+  const feed = (name, start) => makeG([{ route: 'X', name, stops: ['M0', 'M1'], start, every: 0, hop: 1200, n: 1 }], { M0: 0, M1: 3000 });
+  const central = feed('Centrale', 3600), old = feed('Precedente', 23 * 3600 + 3000), upcoming = feed('Successivo', 600);
+  percorso.init({ G: () => central, serviceActive: () => true, state: () => null, live: () => null });
+  const args = { da: [['aut:M0', 0]], a: [['aut:M1', 0]], date: day, Gs: [central, null] };
+  const early = percorso.plan({ ...args, secs: 20 * 60, entro: true, feedsByDay: { [previous]: [old, null] } }).soluzioni[0];
+  assert.deepEqual([early.parti, early.giornoPartenza, early.arrivi, early.giornoArrivo], ['23:50', previous, '00:10', day]);
+  assert.equal(early.tratte[0].giornoServizio, previous);
+  const late = percorso.plan({ ...args, secs: 23 * 3600 + 2400, feedsByDay: { [next]: [upcoming, null] } }).soluzioni[0];
+  assert.deepEqual([late.parti, late.giornoPartenza, late.arrivi, late.giornoArrivo], ['00:10', next, '00:30', next]);
+  assert.equal(late.tratte[0].line, 'Successivo');
+  percorso.init({ G: i => (i === 'aut' ? aut : nav), state: () => ({}), live: () => ({}), serviceActive: () => true, rows: () => [] });
+});
+
+test('tempo reale dopo mezzanotte aggiorna la corsa 24:xx senza spostare l’ETA tra passate', () => {
+  const restore = Date.now, now = Date.parse('2026-12-24T23:29:00Z');
+  const network = makeG([{ route: 'X', name: 'N', stops: ['M0', 'M1', 'M2'], start: 24 * 3600 + 1500, every: 0, hop: 300, n: 1 }], { M0: 0, M1: 2000, M2: 4000 });
+  Date.now = () => now;
+  try {
+    percorso.init({ G: i => i === 'aut' ? network : null, serviceActive: () => true,
+      state: () => ({ X_0: { dayOff: 86400, cur: 0, etaMs: [now + 180000, now + 480000, now + 780000] } }), live: () => ({}) });
+    const o = percorso.plan({ da: [['aut:M0', 0]], a: [['aut:M2', 0]] }).soluzioni[0];
+    assert.equal(o.parti, '00:32');
+    assert.equal(o.arrivi, '00:42');
+    assert.equal(o.tratte[0].giornoServizio, '20261224');
+    assert.equal(o.tratte[0].da.giorno, '20261225');
+    percorso.init({ G: i => i === 'aut' ? network : null, serviceActive: (_, __, d) => d === '20261224',
+      state: () => ({}), live: () => ({ X_0: { serviceDate: '20261224', cancelled: true } }) });
+    assert.deepEqual(percorso.plan({ da: [['aut:M0', 0]], a: [['aut:M2', 0]] }).soluzioni, []);
+  } finally {
+    Date.now = restore;
+    percorso.init({ G: i => (i === 'aut' ? aut : nav), state: () => ({}), live: () => ({}), serviceActive: () => true, rows: () => [] });
+  }
+});
+
 test('in laguna niente scorciatoie: fermate non collegate dalla rete pedonale non si raggiungono a piedi', () => {
   // dati di prova propri (non i file veri, che cambiano a ogni rigenerazione): due pontili a 195 m in linea d'aria su rive opposte
   const os = require('os'), fs = require('fs'), path = require('path');

@@ -5,7 +5,7 @@
 //  - dati fissi, rete pedonale e acqua alta (/acqua): non passano di qui; li salva fissi.js in una cache sua («tpl-fissi-1», che resta tra le versioni)
 // Dopo modifiche ai file della shell (icone, manifest, elenco SHELL) incrementare VERSION: la cache vecchia viene cancellata.
 const VERSION = 'v34';
-const CACHE = `tpl-venezia-${VERSION}`;
+const CACHE = `tpl-venezia-${VERSION}-2`;
 const SHELL = ['/', '/css/app.css', '/js/app.js', '/js/util.js', '/js/zones.js', '/js/tide.js', '/js/avvisi.js', '/js/locate.js', '/js/fav.js', '/js/favs.js', '/js/nav.js', '/js/fissi.js', '/js/orarioggi.js', '/js/pedoni.js', '/js/acqua.js', '/js/livelli.js', '/js/camminata.js', '/js/notify.js', '/js/info.js', '/js/percorso.js', '/js/scegli.js', '/js/viaggio.js', '/js/sistema.js', '/js/scorri.js', '/js/guida.js', '/js/pwa.js', '/js/schermo.js', '/js/theme-init.js', '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css',
   '/icons/sprite.svg', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png', '/icons/favicon-48.png'];
 
@@ -26,10 +26,12 @@ self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;                       // tutto il resto (mattonelle comprese) va direttamente alla rete
   const p = url.pathname;
+  if (req.mode === 'navigate' && p !== '/' && p !== '/index.html') return;              // solo la shell della PWA può aggiornare la home offline
   if (p === '/privacy' || p === '/terms' || p.startsWith('/privacy/') || p.startsWith('/terms/')) return;        // pagine legali: sempre dalla rete, mai salvate al posto della pagina dell'app
   if (p.startsWith('/api/') || p === '/healthz' || p.startsWith('/acqua/')) return;        // dati live: sempre dalla rete; acqua alta: la salva livelli.js (impronta)
   if (req.mode === 'navigate') {
-    e.respondWith(fetch(req).then(r => store('/', r)).catch(() => caches.match('/').then(r => r || offline())));
+    e.respondWith(fetch(req).then(r => r.status >= 500 ? caches.match('/').then(hit => hit || r) : store('/', r))
+      .catch(() => caches.match('/').then(r => r || offline())));
   } else if (p.startsWith('/js/') || p.startsWith('/css/')) {                               // codice dell'app: rete prima
     e.respondWith(fetch(req).then(r => store(req, r)).catch(() => caches.match(req).then(r => r || offline())));
   } else {                                                                                  // icone, manifest, Leaflet: dalla cache; aggiornati in background

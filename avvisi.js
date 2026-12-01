@@ -9,6 +9,8 @@ const crypto = require('crypto');
 const cal = require('./calendar');
 const archivio = require('./avvisi-archivio');
 const aiv = require('./avvisi-ai');   // solo validazione: il server non chiama mai il modello
+const fog = require('./avvisi-nebbia');
+const meteo = require('./meteo');
 
 const SRC = {
   rss: 'https://actv.avmspa.it/it/rss-news.xml',
@@ -463,6 +465,11 @@ function planForLevel(level, ctx) {
 // AVVISO AUTOMATICO dal livello di marea (misurato ora o previsto nelle prossime 12 ore): serve quando ACTV non pubblica nulla.
 // Ha la precedenza ogni comunicazione ufficiale con un piano acqua alta (sito ACTV o Telegram): in quel caso l'automatico sparisce e l'avviso ufficiale riporta il livello misurato come conferma.
 let tideSource = () => null;
+let fogPlan = null;
+async function refreshFogPlan() {
+  fogPlan = fog.parsePlan(await fetchText(fog.PLAN, [], 8000), toText);
+  ST.gen = (ST.gen || 0) + 1;
+}
 function setTideSource(fn) { tideSource = fn; ST.cache = null; ST.gen = (ST.gen || 0) + 1; }
 const hhmm = ms => { const p = cal.romeParts(ms), s = p.secs; return String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0'); };
 // Acqua alta: valgono INSIEME il livello misurato, la previsione (picco nelle prossime 12 ore) e gli avvisi ufficiali (Telegram / sito ACTV).
@@ -893,6 +900,7 @@ function classify(it) {
   if (it.restoring) return { effect: 'restoring', effectLabel: 'Ripristino in corso', severity: 'warning' };   // ripristino progressivo: non ancora regolare
   const s = noAccents((it.title + ' ' + String(it.fx ?? it.text).slice(0, 600)).toLowerCase());
   if (it.water) { const lv = it.water.level; return { effect: 'water', effectLabel: 'Acqua alta', severity: lv > 140 ? 'severe' : 'warning' }; }
+  if (it.fog) return { effect: 'fog', effectLabel: 'Visibilità ridotta', severity: 'warning' };
   // SINGOLE CORSE («la corsa delle 7:26 da Altinia per Gritti è soppressa», «la corsa delle 15:20 … posticipata»): riguardano quella partenza, non
   // la linea. Un elenco di modifiche d'orario con una corsa soppressa non è una linea «Sospesa» (avvisi del 6/11/2026: «Automobilistico: modifiche ai servizi»).
   const RUN = /\b(?:la|una|l['’]ultima|la prima)\s+(?:corsa|partenza)\b[^.;]{0,140}?\b(?:soppress|cancellat|annullat|posticipat|anticipat|ritardat)\w*/g;
@@ -1135,7 +1143,7 @@ function prepare(now, { window = true } = {}) {
   }
   for (let i = items.length - 1; i >= 0; i--) if (items[i].superseded) items.splice(i, 1);
   thread(items);
-  return { items, ctx, ver: src.ver };
+  return { items, ctx, ver: src.ver, tg: src.tg };
 }
 
 // SCIOPERO: FINESTRA DI ESPOSIZIONE, FASCE GARANTITE E LINK UFFICIALI (v33.3, dall'archivio: comunicati ACTV del 19/10 e del 6/11/2026,
@@ -1191,9 +1199,46 @@ function strikeDay(title, pubMs, v) {
 
 // Elenco finale (API /api/avvisi): avvisi in corso o in arrivo entro 3 giorni, con lo stesso formato della v23
 function build(now = Date.now(), { interni = false } = {}) {   // interni: solo per i test (dati interni dell'evento, es. closure)
-  const { items, ctx } = prepare(now);
+  const { items, ctx, tg } = prepare(now);
   const aw = autoWater(now, ctx, items);                                     // acqua alta: misura + previsione + avvisi ufficiali
   if (aw.item) items.push(aw.item);
+  const readings = fog.sensors(meteo.misure({ categoria: 'visibilita', fonte: 'veporto' }).visibilita);
+  const { active, closedAt } = fog.tracking(tg, now);
+  const relevantReadings = readings.filter(x => x.at > closedAt && x.at <= now);
+  const episode = active || fog.estimatedEpisode(relevantReadings, now, closedAt);
+  if (episode) {
+    const [latest, ...updates] = episode.updates;
+    const scope = fog.scope(fogPlan, episode.updates, relevantReadings);
+    const affected = items.filter(it => !it.drop && !it.resolved && it.from <= now && it.to >= now &&
+      [it.url, it.tgUrl].some(url => episode.urls.has(url)));
+    const lines = new Map(affected.flatMap(it => it.lines).filter(l => l.s === 'nav').map(l => [l.n, l]));
+    for (const n of scope.lines) for (const l of ctx.known?.get(n) || []) {
+      if (l.s === 'nav') lines.set(l.n, { n: l.n, s: l.s, c: l.c || null });
+    }
+    const stops = new Set(affected.flatMap(it => it.stops).filter(id => id.startsWith('nav:')));
+    const stopNames = new Map(affected.flatMap(it => it.stopNames).filter(s => s.s === 'nav').map(s => [s.n, s]));
+    if (scope.threshold) for (const section of scope.sections) for (const row of section.rows) {
+      if (/\bregolari\.?$/i.test(row)) continue;
+      for (const [k, match] of stopMentions(row, ctx.byName)) if (match.strong) {
+        for (const id of match.ids) if (id.startsWith('nav:')) {
+          stops.add(id);
+          const n = ctx.nameOf?.(id) || k;
+          stopNames.set(n, { n, s: 'nav' });
+        }
+      }
+    }
+    // I messaggi generali sono già nel riepilogo. Gli effetti specifici conservano la propria scheda e validità.
+    for (const it of affected) if (it.source === 'telegram' && !it.lines.length && !it.stops.length && !it.dated) it.drop = true;
+    items.push({ id: 'piano-nebbia-actv', source: latest ? 'telegram' : 'auto', title: 'Piano Nebbia ACTV',
+      text: latest?.text || 'Visibilità ridotta rilevata dai visibilimetri. Le variazioni effettive sono comunicate da ACTV.',
+      url: latest?.url, published: latest?.at || episode.from, from: episode.from, to: episode.to, dated: true,
+      general: !lines.size && !stops.size, lines: [...lines.values()], stops: [...stops], stopNames: [...stopNames.values()],
+      fog: { url: fog.PLAN, updates, sensors: readings, threshold: scope.threshold, basis: scope.basis,
+        confirmed: affected.some(it => ['no_service', 'reduced', 'detour', 'stop_moved', 'restoring'].includes(classify(it).effect) &&
+          (it.lines.some(l => l.s === 'nav') || it.stops.some(id => id.startsWith('nav:')))) ||
+          /\b(?:attivat[oa]|in vigore|applicat[oa])\b[^.!?]{0,40}\bpiano nebbia\b|\bpiano nebbia\b[^.!?]{0,40}\b(?:attivato|in vigore|applicato)\b/i.test(latest?.text || ''),
+        sections: scope.sections } });
+  }
   const out = [];
   for (const it of items) {
     const strike = !it.drop && !it.resolved && it.dated && classify(it).effect === 'strike' ? strikeMeta(it) : null;
@@ -1262,6 +1307,7 @@ function start() {
   if (started) return; started = true;
   const run = (fn, every) => { fn().catch(() => {}); setInterval(() => fn().catch(() => {}), every).unref?.(); };
   run(refreshRss, RSS_EVERY); run(refreshTg, TG_EVERY);
+  run(refreshFogPlan, 60 * 60e3);
   run(async () => { const ch = await archivio.refresh(); const st = archivio.status(); if (ch || st.errore !== ST.archErr) console.log(`avvisi [archivio]: ${st.errore ? 'errore: ' + st.errore : `ok, ${st.comunicazioni} comunicazioni`}`); ST.archErr = st.errore; }, ARCHIVE_EVERY);
 }
 // per i test

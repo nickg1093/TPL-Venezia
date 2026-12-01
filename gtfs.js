@@ -87,7 +87,7 @@ async function load(srcId, opts = {}) {
 // Legge una versione ARCHIVIATA qualsiasi per una data (modalità «Programmato», percorso in un altro giorno): solo le corse del giorno
 // prima, del giorno e del successivo. opts.full = tutte (workflow dei dati per il CDN). Non cambia la versione in uso.
 async function loadVersion(srcId, cand, ymd, opts = {}) {
-  return build(srcId, cand, { reason: `versione per la data ${ymd}`, approx: false, today: ymd }, opts.full ? null : window3(ymd));
+  return build(srcId, cand, { reason: `versione per la data ${ymd}`, approx: false, today: ymd }, opts.full ? null : (opts.singleDay ? [ymd] : window3(ymd)));
 }
 
 // Costruisce le strutture dal file scelto (cand = voce di gtfsstore.list).
@@ -177,7 +177,7 @@ async function build(srcId, pick, sel, days = null) {
   ids.attach(G);
   G.meta = { file: path.basename(pick.file), hash: sig, from: pick.info.from, feedEnd: pick.info.feedEnd, coverage: pick.info.cover,
     approx: sel.approx, reason: sel.reason, today: sel.today, loadedAt: Date.now(),
-    days, key: sig + (days ? '@' + days[1] : '') };   // key: cambia anche con la finestra dei giorni (indici del pianificatore, cache)
+    days, key: sig + (days ? '@' + (days.length === 1 ? 'giorno:' + days[0] : days[1]) : '') };   // key: cambia anche con la finestra dei giorni
   log(`PRONTO: ${Object.keys(routes).length} linee, ${Object.keys(trips).length} viaggi, ${Object.keys(stops).length} fermate, ${stopTimes.size} corse con orari`);
   return G;
 }

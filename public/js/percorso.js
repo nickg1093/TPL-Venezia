@@ -707,7 +707,11 @@ function snapOf(o) {
   let date = ymdOf(S.res?.data) || (S.when === 'now' ? today() : clampDate(S.date));
   // soluzione che parte dopo la mezzanotte rispetto all'orario cercato («più tardi» alle 23:50 → 00:10): è del giorno dopo
   const ref = S.res?.entro || S.res?.ora;
-  if (ref && /^\d{1,2}:\d{2}$/.test(ref) && /^\d{1,2}:\d{2}$/.test(o.parti || '') && Viaggio.romeMs(date, o.parti) < Viaggio.romeMs(date, ref) - 8 * 3600e3) date = Viaggio.romeYmd(Viaggio.romeMs(date, o.parti) + 864e5);
+  if (!o.giornoPartenza && ref && /^\d{1,2}:\d{2}$/.test(ref) && /^\d{1,2}:\d{2}$/.test(o.parti || '')) {
+    const dep = Viaggio.romeMs(date, o.parti), diff = dep - Viaggio.romeMs(date, ref);
+    if (diff < -8 * 3600e3) date = Viaggio.romeYmd(dep + 864e5);
+    else if (S.res?.entro && diff > 8 * 3600e3) date = Viaggio.romeYmd(dep - 864e5);
+  }
   const sn = Viaggio.snapshot(o, { date, from: epKeep(S.from), to: epKeep(S.to), nameOf: id => X.stopLabel(id) });
   snapMemo.set(o, sn); return sn;
 }
@@ -773,11 +777,14 @@ function optCard(o, attr, live, compact = false, noPoi = false) {
   const seq = o.tratte.map(t => t.tipo === 'piedi' ? walkChip(t.min) : `<span class="pp-b">${badge(t.line, t.color, t.src, ' sm')}</span>`).join(`<span class="pp-sep">${icon('next', 'sm')}</span>`);
   const when = live && o.partiMs ? `<span class="in-min" data-exp="${o.partiMs}">${esc(etaText(null, o.partiMs, 0))}</span>` : '';
   const poi = o.poi?.length ? `<span class="pp-o5">${S.res?.entro ? 'Anche prima, alle' : 'Poi alle'} ${o.poi.map(x => `<b>${esc(x.parti)}</b>`).join(' · ')}</span>` : '';
+  const giorno = ymdOf(o.giornoPartenza);
+  const dateNote = giorno && (o.giornoPartenza !== o.giornoArrivo || o.giornoPartenza !== S.res?.data)
+    ? ` · ${giorno.slice(8)}/${giorno.slice(5, 7)}${o.giornoPartenza !== o.giornoArrivo ? ' → ' + String(o.giornoArrivo).slice(6, 8) + '/' + String(o.giornoArrivo).slice(4, 6) : ''}` : '';
   return `<button type="button" class="pp-opt${compact ? ' sm' : ''}" ${attr} data-sid="${esc(acqKey(o))}">`
     + `<span class="pp-o1"><span class="pp-times"><b>${esc(o.parti)}</b>${icon('next', 'sm')}<b>${esc(o.arrivi)}</b></span><span class="pp-dur">${minTxt(o.minuti)}</span></span>`
     + `<span class="pp-seq">${seq}</span>`
     + (compact ? '' : `<span class="pp-o3">${trkIcon(first.trk, live)}<span>Da ${stopName(first.da)}${st.txt ? ` · <span class="${st.cls}">${esc(st.txt)}</span>` : ''}</span></span>`)
-    + `<span class="pp-o4">${when}<span>${cambiTxt(o)}${o.piedi ? ` · ${o.piedi} min a piedi` : ''}</span>${o.etichetta && !compact ? `<span class="pp-tag">${esc(o.etichetta)}</span>` : ''}</span>${riskLine(o)}${avLine(o)}${acqLine(o)}`
+    + `<span class="pp-o4">${when}<span>${cambiTxt(o)}${o.piedi ? ` · ${o.piedi} min a piedi` : ''}${esc(dateNote)}</span>${o.etichetta && !compact ? `<span class="pp-tag">${esc(o.etichetta)}</span>` : ''}</span>${riskLine(o)}${avLine(o)}${acqLine(o)}`
     + (compact || noPoi ? '' : poi) + '</button>';
 }
 const kmTxt = m => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`);
@@ -1028,7 +1035,8 @@ async function checkVgAlt(j) {
   try {
     const r = await api(`/api/percorso?da=${encodeURIComponent(da.join(','))}&a=${encodeURIComponent(a.join(','))}${opzQs()}`);
     const o = r?.soluzioni?.[0]; if (!o || !Viaggio.active() || Viaggio.active().viaggio !== j.viaggio) return;
-    let arr = Viaggio.romeMs(today(), o.arrivi); if (arr < Date.now() - 6 * 3600e3) arr += 864e5;
+    const arrivalDay = ymdOf(o.giornoArrivo);
+    let arr = Viaggio.romeMs(arrivalDay || today(), o.arrivi); if (!arrivalDay && arr < Date.now() - 6 * 3600e3) arr += 864e5;
     if (need.arrive !== Infinity && arr > need.arrive - ALT_GAIN) return;
     vgAlt = { id: j.viaggio, at: Date.now(), why: need.why, parti: o.parti, arrivi: o.arrivi, linee: o.tratte.filter(t => t.tipo === 'mezzo').map(t => t.line).join(' + '),
       gain: need.arrive === Infinity ? null : Math.round((need.arrive - arr) / 60e3) };
@@ -1158,5 +1166,5 @@ function onClick(e) {
   const sm = t.closest('[data-sim]');
   if (sm && S.sim?.data) { const [kind, k] = sm.dataset.sim.split(':'), x = S.sim.data[kind]?.[+k]; if (x) { S.det = x; S.sel = -1; S.formOpen = false; S.tall = false; renderForm(); renderBody(); draw(); X.plist.scrollTop = 0; } return; }
   const ride = t.closest('.pp-ride');
-  if (ride) { const leg = S.det?.tratte[+ride.dataset.leg]; if (leg) X.openTrip(leg); }
+  if (ride) { const leg = S.det?.tratte[+ride.dataset.leg]; if (leg) X.openTrip(leg, S.res?.live === false); }
 }

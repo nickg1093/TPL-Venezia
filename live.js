@@ -230,7 +230,9 @@ async function refresh(id) {
       // quando il feed ha cambiato per l'ultima volta i ritardi di questa corsa: ne misura l'"età" (peso nelle stime)
       // ACTV pubblica una previsione PER MEZZO: due mezzi sulla stessa corsa = due previsioni. Si sceglie dopo (chooseTU), quando si sa
       // quale mezzo fa davvero la corsa: la previsione di un altro mezzo (es. fermo al capolinea) non deve finire sulla corsa giusta.
-      (tuCand.get(tid) || tuCand.set(tid, []).get(tid)).push({ veh: tvk, explicit, entry: { delays, cancelled: tu.trip.scheduleRelationship === 3, skipped, firstJ } });
+      (tuCand.get(tid) || tuCand.set(tid, []).get(tid)).push({ veh: tvk, explicit, entry: { delays,
+        serviceDate: cal.isYmd(tu.trip.startDate) ? tu.trip.startDate : null,
+        cancelled: tu.trip.scheduleRelationship === 3, skipped, firstJ } });
     }
 
     // 3) POSIZIONI: solo rilevamenti sensati. Per ogni mezzo si tiene il più recente (il feed può ripeterlo).
@@ -629,23 +631,24 @@ function rtSample(id) {
 // se è un'altra si carica a richiesta in `alt` (UNA sola alternativa per servizio: la memoria di Render gratuito è limitata) e intanto si risponde "in caricamento".
 const catalog = {};   // servizio -> versioni in archivio (con calendari), aggiornato a ogni rivalutazione
 const alt = {}, altBusy = {}, altErr = {};
-memoria.quando(() => { for (const id of IDS) if (!altBusy[id]) alt[id] = null; dropStopsCache(); });   // memoria alta: via gli orari di altre date (si ricaricano)
+memoria.quando(() => { for (const key of Object.keys(alt)) if (!altBusy[key]) alt[key] = null; dropStopsCache(); });
 async function refreshCatalog(id) { try { catalog[id] = await store.list(id); } catch (e) { console.error(`archivio GTFS [${id}]:`, e.message); } }
 // Ritorna { G } pronto, { loading: true } (caricamento in corso), { busy: true } (memoria alta, riprovare), { none: true } (nessuna versione copre la data) o { error }
-function dataFor(id, date) {
+function dataFor(id, date, singleDay = false) {
   if (!cal.isYmd(date) || date === cal.romeYmd()) return { G: D[id] };
   const r = store.choose(catalog[id] || [], date);
   if (!r.pick || r.approx) return { none: true };
   // in memoria ci sono solo le corse di ieri, oggi e domani: per un'altra data servono le corse del giorno prima, del giorno e del successivo
-  const hash = r.pick.hash, key = hash + '@' + date;
-  if (alt[id]?.key === key) return { G: alt[id].G };
-  if (altErr[id]?.key === key && Date.now() - altErr[id].t < 30000) return { error: altErr[id].msg };
-  if (!altBusy[id]) {
+  const hash = r.pick.hash, key = hash + '@' + date, slot = singleDay ? id + ':adiacente' : id;
+  if (alt[slot]?.key === key) return { G: alt[slot].G };
+  if (altErr[slot]?.key === key && Date.now() - altErr[slot].t < 30000) return { error: altErr[slot].msg };
+  if (!altBusy[slot]) {
     if (!memoria.libera()) return { busy: true };                           // memoria alta: si rimanda (l'app riprova), il servizio di oggi non si tocca
-    if (alt[id]) { alt[id] = null; memoria.pulizia(); }                    // libera la precedente prima di caricare la nuova
-    altBusy[id] = orari.perData(id, r.pick, date, D[id]).then(G => { alt[id] = { key, G }; delete altErr[id]; })
-      .catch(e => { altErr[id] = { key, t: Date.now(), msg: e.message }; console.error(`GTFS [${id}] versione per ${date}:`, e.message); })
-      .finally(() => { delete altBusy[id]; });
+    if (alt[slot]) { alt[slot] = null; memoria.pulizia(); }
+    const loading = singleDay ? gtfs.loadVersion(id, r.pick, date, { singleDay: true }) : orari.perData(id, r.pick, date, D[id]);
+    altBusy[slot] = loading.then(G => { alt[slot] = { key, G }; delete altErr[slot]; })
+      .catch(e => { altErr[slot] = { key, t: Date.now(), msg: e.message }; console.error(`GTFS [${id}] versione per ${date}:`, e.message); })
+      .finally(() => { delete altBusy[slot]; });
   }
   return { loading: true };
 }

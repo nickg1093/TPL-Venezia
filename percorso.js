@@ -99,7 +99,11 @@ let IX = null;
 // con la versione dei GTFS valida in quella data: stessa scelta di live.dataFor). Ogni indice pesa 1-2 MB.
 const IXS = new Map();
 // memoria alta: resta solo l'indice degli orari in uso adesso (gli altri si ricostruiscono alla prossima richiesta)
-require('./memoria').quando(() => { const live = SRC.map(i => ctx?.G(i)?.meta?.key || ctx?.G(i)?.meta?.hash || '').join('|'); for (const k of [...IXS.keys()]) if (k !== live) IXS.delete(k); });
+require('./memoria').quando(() => {
+  const live = SRC.map(i => ctx?.G(i)?.meta?.key || ctx?.G(i)?.meta?.hash || '').join('|');
+  for (const k of IXS.keys()) if (k !== live) IXS.delete(k);
+  if (IX?.key !== live) IX = null;
+});
 // file delle distanze a piedi: riga 1 fermate (n=navigazione, a=automobilistico), riga 2 coppie «i.j.metri» in base 36,
 // riga 3 (facoltativa) fermate lontane da ogni strada della rete (indici in base 36): per quelle resta la linea d'aria
 function walkFile(name) {
@@ -113,17 +117,24 @@ function walkFile(name) {
 }
 const distM = (la1, lo1, la2, lo2) => Math.hypot((la1 - la2) * 111320, (lo1 - lo2) * 111320 * Math.cos(la1 * Math.PI / 180));
 
-function build(Gs = SRC.map(i => ctx.G(i))) {
-  const key = Gs.map(G => G?.meta?.key || G?.meta?.hash || '').join('|');   // key: versione + giorni caricati
+function build(Gs = SRC.map(i => ctx.G(i)), feedsByDay = {}) {
+  const feeds = SRC.map((_, si) => [...new Set([Gs[si], ...Object.values(feedsByDay).map(x => x[si])].filter(Boolean))]);
+  const versionKey = G => G?.meta?.key || G?.meta?.hash || '';
+  const baseKey = Gs.map(versionKey).join('|');
+  const variants = Object.entries(feedsByDay).map(([day, versions]) => [day, ...versions.map(versionKey)]);
+  const key = variants.length ? baseKey + '|' + JSON.stringify(variants) : baseKey;
   if (IX && IX.key === key) return IX;
   const hit = IXS.get(key); if (hit) return (IX = hit);
-  const t0 = Date.now(), ids = [], gid = new Map(), lat = [], lon = [], srcOf = [];
-  SRC.forEach((i, si) => { const G = Gs[si]; if (!G) return;
-    for (const sid in G.stopIndex) { const L = G.stopLoc[sid]; const g = ids.length; gid.set(i + ':' + sid, g); ids.push(i + ':' + sid); lat.push(L ? L[0] : NaN); lon.push(L ? L[1] : NaN); srcOf.push(si); } });
+  const t0 = Date.now(), ids = [], gid = new Map(), lat = [], lon = [], stopG = [];
+  SRC.forEach((i, si) => { for (const G of feeds[si]) for (const sid in G.stopIndex) {
+    const id = i + ':' + sid; if (gid.has(id)) continue;
+    const L = G.stopLoc[sid]; gid.set(id, ids.length); ids.push(id);
+    lat.push(L ? L[0] : NaN); lon.push(L ? L[1] : NaN); stopG.push(G);
+  } });
   const N = ids.length;
   // percorsi: corse della stessa linea con le stesse fermate (stesso array di gtfs.js), ordinate e divise in catene senza sorpassi
   const pats = [];
-  SRC.forEach((i, si) => { const G = Gs[si]; if (!G) return;
+  SRC.forEach((i, si) => feeds[si].forEach((G, version) => {
     const by = new Map();
     G.tripIds.forEach((tid, n) => {
       const st = G.stopTimes.get(tid), tr = G.trips[tid]; if (!st || !tr || st.s.length < 2) return;
@@ -140,9 +151,9 @@ function build(Gs = SRC.map(i => ctx.G(i))) {
       }
       const stops = Int32Array.from(s.map(x => gid.get(i + ':' + x)));
       const type = G.routes[route]?.type, mode = si === 1 ? 'nav' : type === 0 ? 'tram' : 'bus';
-      for (const ch of chains) pats.push({ si, i, route, rk: i + ':' + route, mode, stops, n: Int32Array.from(ch.map(k => list[k])), st: ch.map(k => sts[k]) });
+      for (const ch of chains) pats.push({ si, i, G, version, route, rk: i + ':' + route, mode, stops, n: Int32Array.from(ch.map(k => list[k])), st: ch.map(k => sts[k]) });
     }
-  });
+  }));
   // fermata -> (percorso, posizione)
   const cnt = new Int32Array(N + 1);
   for (const p of pats) for (const g of p.stops) cnt[g + 1]++;
@@ -173,7 +184,7 @@ function build(Gs = SRC.map(i => ctx.G(i))) {
   for (const [k, s] of best) { const a = Math.floor(k / N), b = k % N; tr[a].push(b, s); tr[b].push(a, s); }
   const trS = new Int32Array(N + 1); for (let g = 0; g < N; g++) trS[g + 1] = trS[g] + tr[g].length;
   const trA = new Int32Array(trS[N]); for (let g = 0; g < N; g++) trA.set(tr[g], trS[g]);
-  IX = { key, Gs: [...Gs], ids, gid, lat: Float64Array.from(lat), lon: Float64Array.from(lon), srcOf: Uint8Array.from(srcOf), isLag, isNet, pats, spS: cnt, spP, spK, trS, trA, svc: new Map() };
+  IX = { key, Gs: [...Gs], stopG, ids, gid, lat: Float64Array.from(lat), lon: Float64Array.from(lon), isLag, isNet, pats, spS: cnt, spP, spK, trS, trA, svc: new Map() };
   const liveKey = SRC.map(i => ctx.G(i)?.meta?.key || ctx.G(i)?.meta?.hash || '').join('|');
   IXS.set(key, IX);
   for (const k of [...IXS.keys()]) if (IXS.size > 2 && k !== key && k !== liveKey) IXS.delete(k);   // al massimo 2 indici (memoria di Render)
@@ -181,23 +192,25 @@ function build(Gs = SRC.map(i => ctx.G(i))) {
   return IX;
 }
 // corse in servizio in una data (per servizio, in cache)
-function activeOf(si, ymd) {
+function activeOf(G, si, ymd) {
   const k = si + '|' + ymd; let m = IX.svc.get(k);
   if (!m) { if (IX.svc.size > 12) IX.svc.clear(); IX.svc.set(k, m = new Map()); }
-  return n => { const G = IX.Gs[si], s = G.trips[G.tripIds[n]].service; let v = m.get(s); if (v === undefined) m.set(s, v = ctx.serviceActive(G, s, ymd)); return v; };
+  return n => { const s = G.trips[G.tripIds[n]].service; let v = m.get(s); if (v === undefined) m.set(s, v = ctx.serviceActive(G, s, ymd)); return v; };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // TEMPO REALE: orario previsto di una corsa a una fermata (stesse fonti dei pannelli). null = orario programmato; NaN = già passata
 // ---------------------------------------------------------------------------------------------------------------------
-function liveFn(q, si, n) {
-  const key = si * 1e7 + n; if (q.lc.has(key)) return q.lc.get(key);
-  const i = SRC[si], G = IX.Gs[si], tid = G.tripIds[n], ps = ctx.state(i)?.[tid], lv = ctx.live(i)?.[tid];
+function liveFn(q, si, n, layer) {
+  const key = `${si}:${n}:${layer.off}`; if (q.lc.has(key)) return q.lc.get(key);
+  const i = SRC[si], G = IX.Gs[si], tid = G.tripIds[n], state = ctx.state(i)?.[tid], update = ctx.live(i)?.[tid];
+  const ps = state && (state.dayOff ?? 0) === -layer.off ? state : null;
+  const lv = update && (update.serviceDate ? update.serviceDate === layer.ymd : state ? !!ps : layer.off === 0) ? update : null;
   let f = null;
   // f(p, orario programmato) -> orario previsto (s), null = orario programmato, NaN = fermata già passata dal mezzo
   // (v33.1) corsa soppressa o fermata saltata nel feed: non si sale né si scende lì (prima la soluzione la proponeva e la segnava solo «soppressa»)
   if (lv?.cancelled) { f = () => NaN; f.off = () => true; }
-  else if (ps && ps.dayOff === 0 && ps.etaMs) f = p => (p < ps.cur ? NaN : Number.isFinite(ps.etaMs[p]) ? q.T + (ps.etaMs[p] - q.nowMs) / 1000 : null);
+  else if (ps?.etaMs) f = p => (p < ps.cur ? NaN : Number.isFinite(ps.etaMs[p]) ? q.clock + (ps.etaMs[p] - q.nowMs) / 1000 : null);
   else if (lv && lv.delays) f = (p, sched) => (lv.delays[p] != null ? sched + lv.delays[p] : null);
   if (f && !f.off && lv?.skipped?.size) { const g = f; f = (p, sched) => (lv.skipped.has(p) ? NaN : g(p, sched)); f.off = p => lv.skipped.has(p); }
   q.lc.set(key, f); return f;
@@ -205,8 +218,8 @@ function liveFn(q, si, n) {
 // orario (s del giorno della ricerca) di partenza (dep) o arrivo dalla posizione p della corsa j del percorso P, nello strato L
 function timeAt(q, P, j, p, L, dep) {
   const st = P.st[j], sched = (dep ? st.d[p] : st.a[p]) + L.off;
-  if (!q.live || L.off !== 0) return sched;
-  const f = liveFn(q, P.si, P.n[j]); if (!f) return sched;
+  if (!q.live || L.off > 0 || P.G !== ctx.G(P.i)) return sched;
+  const f = liveFn(q, P.si, P.n[j], L); if (!f) return sched;
   const v = f(p, sched); if (v == null) return sched;
   if (Number.isNaN(v)) return dep || f.off?.(p) ? INF : sched;
   return dep && p === 0 ? Math.max(v, sched) : v;              // dal capolinea non si parte prima dell'orario
@@ -215,7 +228,9 @@ function timeAt(q, P, j, p, L, dep) {
 function earliest(q, P, p, t) {
   let best = null;
   for (const L of q.layers) {
-    const act = L.act[P.si], lo0 = (q.live && L.off === 0 ? t - C.LIVE_BACK_S : t) - L.off;
+    if (L.Gs[P.si] !== P.G) continue;
+    const liveLayer = q.live && L.off <= 0 && P.G === ctx.G(P.i);
+    const act = L.act[P.si], lo0 = (liveLayer ? t - C.LIVE_BACK_S : t) - L.off;
     let lo = 0, hi = P.st.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (P.st[m].d[p] < lo0) lo = m + 1; else hi = m; }
     for (let j = lo; j < P.st.length; j++) {
@@ -224,7 +239,7 @@ function earliest(q, P, p, t) {
       if (!act(P.n[j])) continue;
       const dep = timeAt(q, P, j, p, L, true); if (dep < t || dep >= INF) continue;   // già passata, soppressa o fermata saltata
       if (!best || dep < best.dep) best = { j, L, dep };
-      if (!q.live || L.off !== 0) break;                       // senza tempo reale la prima valida è la migliore (niente sorpassi)
+      if (!liveLayer) break;                                   // senza tempo reale la prima valida è la migliore (niente sorpassi)
     }
   }
   return best;
@@ -435,13 +450,13 @@ function risky(legs, extra = 0) {
 const prefKey = pr => [pr.mezzi ? [...pr.mezzi].sort().join('+') : '', pr.cambi, pr.piediMax, pr.wf, pr.extra, pr.pref, pr.escludi ? [...pr.escludi].sort().join('+') : '', pr.solo ? [...pr.solo].sort().join('+') : ''].join('|');
 
 // «famiglia» di una soluzione: stesse linee, saliti e scesi alle stesse fermate (lettere dei pontili e corsie a parte)
-function baseName(g) { const id = IX.ids[g], G = IX.Gs[IX.srcOf[g]], sid = id.slice(4); return (G.stopBaseNames?.get(sid) || G.stops[sid] || sid).toLowerCase(); }
+function baseName(g) { const id = IX.ids[g], G = IX.stopG[g], sid = id.slice(4); return (G.stopBaseNames?.get(sid) || G.stops[sid] || sid).toLowerCase(); }
 const famOf = legs => legs.filter(l => l.t === 'ride').map(l => l.P.rk + '@' + baseName(l.P.stops[l.p0]) + '>' + baseName(l.P.stops[l.p1])).join('|');
 
 // ---------------------------------------------------------------------------------------------------------------------
 // RICERCA: più passate di RAPTOR (all'ora chiesta, «meno a piedi», partenze successive, linee diverse) -> soluzioni candidate
 // ---------------------------------------------------------------------------------------------------------------------
-function search({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, pr, nowMs, runsMax = 6, discover = true, from = null }) {
+function search({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, pr, nowMs, feedsByDay, runsMax = 6, discover = true, from = null }) {
   const live = secs == null, ymd = date || cal.romeYmd(nowMs);
   const D = entro && !live ? secs : null;                      // «arrivo entro le»
   const DL = D == null ? null : D + 59;                        // «entro le 9:00» comprende le 9:00 e qualche secondo (orari al minuto)
@@ -449,8 +464,11 @@ function search({ da, a, secs = null, date = null, piediM = null, piediReale = f
   const acc = walkTo(da, pr.wf, pr.piediMax), egr = walkTo(a, pr.wf, pr.piediMax);
   const L = [{ off: 0, ymd }], lo = D != null ? D - C.HORIZON_S : Math.min(T, from ?? T), hi = D != null ? D : T + C.HORIZON_S;
   if (lo < 6 * 3600) L.push({ off: -86400, ymd: cal.addDays(ymd, -1) });
-  if (hi > 86400) L.push({ off: 86400, ymd: cal.addDays(ymd, 1) });
-  for (const x of L) x.act = [0, 1].map(si => activeOf(si, x.ymd));
+  if (hi >= 86400) L.push({ off: 86400, ymd: cal.addDays(ymd, 1) });
+  for (const x of L) {
+    x.Gs = feedsByDay?.[x.ymd] || IX.Gs;
+    x.act = x.Gs.map((G, si) => G && activeOf(G, si, x.ymd));
+  }
   const layers = L, opts = [], seen = new Set();
   const allowOf = ex => P => (!pr.mezzi || pr.mezzi.has(P.mode)) && (!pr.escludi || !pr.escludi.has(P.rk)) && (!pr.solo || pr.solo.has(P.rk)) && (!ex || !ex.has(P.rk));
   const short = m => { if (!m.size) return m; const mn = Math.min(...m.values()); return new Map([...m].filter(([, v]) => v <= Math.max(C.SHORT_WALK_S, mn))); };
@@ -458,7 +476,7 @@ function search({ da, a, secs = null, date = null, piediM = null, piediReale = f
   const leaveOf = o => { const r0 = o.legs.find(l => l.t === 'ride'); return r0.dep - o.legs.slice(0, o.legs.indexOf(r0)).reduce((s, l) => s + (l.s || 0), 0); };
   // una ricerca all'orario ps.t: aggiunge le soluzioni nuove a opts e restituisce la più veloce di questa ricerca (o null)
   const runAt = ps => {
-    const q = { T: ps.t, live, nowMs, layers, lc: new Map(), access: [...ps.acc], egress: ps.egr, maxT: Math.min(ps.maxT ?? INF, pr.piediMax, pr.trMax ?? INF),
+    const q = { T: ps.t, clock: T, live, nowMs, layers, lc: new Map(), access: [...ps.acc], egress: ps.egr, maxT: Math.min(ps.maxT ?? INF, pr.piediMax, pr.trMax ?? INF),
       K: ps.K ?? pr.cambi + 1, wf: pr.wf, extra: pr.extra, allow: allowOf(ps.ex), noWalkCut: D != null || pr.pref === 'piedi' };
     const R = raptor(q);
     let first = null;
@@ -472,7 +490,7 @@ function search({ da, a, secs = null, date = null, piediM = null, piediReale = f
       legs.push({ t: 'egr', g: bg, s: ps.egr.get(bg) });
       refine(q, legs, ps.egr, pr.W);                           // fermate più comode sulle stesse corse (vedi refine)
       { const li = legs.map(l => l.t).lastIndexOf('ride'); bt = legs[li].arr + legs.slice(li + 1).reduce((x, l) => x + (l.s || 0), 0); bg = legs[legs.length - 1].g; }
-      const sig = legs.filter(l => l.t === 'ride').map(l => l.P.si + ':' + l.P.n[l.j] + '@' + l.p0 + '-' + l.p1).join('>');
+      const sig = legs.filter(l => l.t === 'ride').map(l => `${l.P.si}:${l.P.version}:${l.P.n[l.j]}:${l.L.off}@${l.p0}-${l.p1}`).join('>');
       if (seen.has(sig)) continue; seen.add(sig);
       const o = { legs, arr: bt, rides: legs.filter(l => l.t === 'ride').length, walkS: legs.reduce((s, l) => s + (l.t === 'ride' ? 0 : l.s || 0), 0), fam: famOf(legs) };
       o.risky = risky(o.legs, pr.extra); o.leave = leaveOf(o); o.score = scoreOf(o); opts.push(o); if (!first || o.arr < first.arr) first = o;
@@ -578,13 +596,13 @@ const timeKey = (secs, nowMs) => (secs == null ? 'now' + Math.floor(nowMs / C.CA
 // da / a: [[ "src:sid", metri ]]; secs/date: orario scelto (null = adesso, tempo reale); piediM: distanza in linea d'aria tra i due punti (facoltativa)
 // entro: secs è l'orario entro cui ARRIVARE (soluzioni che partono il più tardi possibile); prefs: filtri (vedi normPref)
 // Gs (facoltativo): orari da usare [aut, nav] per la data scelta (server.js -> live.dataFor); assente = quelli in uso adesso
-function plan({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, prefs = {}, Gs = null }) {
+function plan({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, prefs = {}, Gs = null, feedsByDay }) {
   if (!ctx) throw new Error('pianificatore non inizializzato');
-  build(Gs || undefined);
+  build(Gs || undefined, feedsByDay);
   const nowMs = Date.now(), pr = normPref(prefs);
   const stick = secs == null ? stickOf(JSON.stringify([IX.key, da, a, piediM, piediReale, prefKey(pr)]), nowMs) : null;   // solo «adesso»
   return cached(JSON.stringify(['p', IX.key, da, a, timeKey(secs, nowMs), date, piediM, piediReale, entro, prefKey(pr)]), nowMs, () => {
-    const r = search({ da, a, secs, date, piediM, piediReale, entro, pr, nowMs });
+    const r = search({ da, a, secs, date, piediM, piediReale, entro, pr, nowMs, feedsByDay });
     return present({ ...r, nowMs, pr, stick });
   });
 }
@@ -592,24 +610,24 @@ function plan({ da, a, secs = null, date = null, piediM = null, piediReale = fal
 // ALTERNATIVE di una soluzione scelta (famiglia `fam`, linee `rotte`):
 //   stesso: lo stesso percorso ad altri orari · varianti: una linea sostituita · altre: nessuna delle sue linee
 // arr: arrivo della soluzione scelta («hh:mm»): le alternative non arrivano più di 30 minuti dopo (né, con «arrivo entro», oltre l'orario)
-function simili({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, prefs = {}, fam, rotte = [], arr = null, Gs = null }) {
+function simili({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, prefs = {}, fam, rotte = [], arr = null, Gs = null, feedsByDay }) {
   if (!ctx) throw new Error('pianificatore non inizializzato');
-  build(Gs || undefined);
+  build(Gs || undefined, feedsByDay);
   const nowMs = Date.now(), base = normPref(prefs), rs = [...new Set(rotte)].slice(0, 4);
   return cached(JSON.stringify(['s', IX.key, da, a, timeKey(secs, nowMs), date, entro, prefKey(base), fam, rs, arr]), nowMs, () => {
     // stesso percorso: solo quelle linee, da mezz'ora prima (orario scelto) o da adesso, per le partenze successive
     const live = secs == null, T0 = live ? null : entro ? secs - 2 * 3600 : secs - 1800;
-    const same = search({ da, a, secs: live ? null : T0, date, entro: false, pr: { ...base, solo: new Set(rs), escludi: null }, nowMs, runsMax: 9, discover: false });
+    const same = search({ da, a, secs: live ? null : T0, date, entro: false, pr: { ...base, solo: new Set(rs), escludi: null }, nowMs, feedsByDay, runsMax: 9, discover: false });
     same.opts = same.opts.filter(o => o.fam === fam && (!entro || o.arr < secs + 60));
     const stesso = present({ ...same, D: null, nowMs, pr: base, all: true }).soluzioni;
     // varianti: senza una delle sue linee (alla volta); altre linee: senza nessuna
     const famsSeen = new Set([fam]), varianti = [], altre = [];
     for (const rk of rs.length > 1 ? rs : []) {
-      const r = search({ da, a, secs, date, piediM, piediReale, entro, pr: { ...base, escludi: new Set([...(base.escludi || []), rk]) }, nowMs, runsMax: 2, discover: false });
+      const r = search({ da, a, secs, date, piediM, piediReale, entro, pr: { ...base, escludi: new Set([...(base.escludi || []), rk]) }, nowMs, feedsByDay, runsMax: 2, discover: false });
       const v = present({ ...r, nowMs, pr: base }).soluzioni.find(o => !famsSeen.has(o.famiglia) && o.rotte.some(x => rs.includes(x)));
       if (v) { famsSeen.add(v.famiglia); varianti.push(v); }
     }
-    const r = search({ da, a, secs, date, piediM, piediReale, entro, pr: { ...base, escludi: new Set([...(base.escludi || []), ...rs]) }, nowMs, runsMax: 3, discover: false });
+    const r = search({ da, a, secs, date, piediM, piediReale, entro, pr: { ...base, escludi: new Set([...(base.escludi || []), ...rs]) }, nowMs, feedsByDay, runsMax: 3, discover: false });
     for (const o of present({ ...r, nowMs, pr: base }).soluzioni) if (!famsSeen.has(o.famiglia) && altre.length < 3) { famsSeen.add(o.famiglia); altre.push(o); }
     if (arr) {
       const ref = toS(arr, live ? cal.romeParts(nowMs).secs : secs), near = o => toS(o.arrivi, ref) <= ref + C.ALT_LATER_S;
@@ -623,12 +641,14 @@ function simili({ da, a, secs = null, date = null, piediM = null, piediReale = f
 // RISPOSTA: tratte con nomi, orari (gli stessi del pannello fermata), tracciato sulla mappa
 // ---------------------------------------------------------------------------------------------------------------------
 function stopInfo(g) {
-  const id = IX.ids[g], si = IX.srcOf[g], G = IX.Gs[si], sid = id.slice(4);
+  const id = IX.ids[g], G = IX.stopG[g], sid = id.slice(4);
   return { id, name: G.stops[sid] || sid, lat: Number.isFinite(IX.lat[g]) ? +IX.lat[g].toFixed(5) : null, lon: Number.isFinite(IX.lon[g]) ? +IX.lon[g].toFixed(5) : null };
 }
 // all: tutte le soluzioni in ordine di partenza (alternative «stesso percorso»), senza scegliere tra le famiglie
 function present({ opts, T, live, ymd, nowMs, walkOnly, noStops, D = null, pr = normPref(), all = false, stick = null }) {
   const rowsCache = new Map();
+  const civilDay = s => cal.addDays(ymd, Math.floor(Math.round(s) / 86400));
+  const minute = s => Math.floor(Math.round(s) / 60) * 60;
   const out = opts.map(o => {
     const legs = [], rides = o.legs.filter(l => l.t === 'ride');
     let walkS = 0, prevArr = null, risk = false, walkSince = 0, nRisk = 0, nPen = 0, prevSi = null, persaAny = false;
@@ -647,13 +667,19 @@ function present({ opts, T, live, ymd, nowMs, walkOnly, noStops, D = null, pr = 
         else if (s >= 30) legs.push({ tipo: 'piedi', min: Math.max(1, Math.round(s / 60)), [l.t === 'acc' ? 'a' : 'da']: stopInfo(l.g), estremo: l.t === 'acc' ? 'partenza' : 'arrivo' });
         continue;
       }
-      const P = l.P, st = P.st[l.j], G = IX.Gs[P.si], i = SRC[P.si], tid = G.tripIds[P.n[l.j]], trip = G.trips[tid], r = G.routes[trip.route] || {};
+      const P = l.P, st = P.st[l.j], G = P.G, i = P.i, tid = G.tripIds[P.n[l.j]], trip = G.trips[tid], r = G.routes[trip.route] || {};
       const g0 = P.stops[l.p0], g1 = P.stops[l.p1];
       const sched0 = st.d[l.p0] + l.L.off, sched1 = st.a[l.p1] + l.L.off;
       // stato alla fermata di salita e di discesa: le righe del pannello fermata (stessi tempi, stesse diciture)
       // (una sola lettura per fermata, condivisa da tutte le soluzioni)
-      const row = g => { if (!rowsCache.has(g)) rowsCache.set(g, ctx.rows?.(i, IX.ids[g].slice(4)) || []); const r = rowsCache.get(g).filter(x => x.tripId === tid && !x.done); return r.find(x => !x.arrival) || r[0] || null; };
-      const r0 = live && l.L.off === 0 ? row(g0) : null, r1 = live && l.L.off === 0 ? row(g1) : null;
+      const row = (g, pos, sched) => {
+        if (!rowsCache.has(g)) rowsCache.set(g, ctx.rows?.(i, IX.ids[g].slice(4)) || []);
+        const r = rowsCache.get(g).filter(x => x.tripId === tid && !x.done && (x.seq == null || x.seq === pos) &&
+          (Number.isFinite(x.schedSec) ? Math.abs(x.schedSec - (sched - T)) < 10 : l.L.off === 0));
+        return r.find(x => !x.arrival) || r[0] || null;
+      };
+      const currentFeed = live && l.L.off <= 0 && G === ctx.G(i);
+      const r0 = currentFeed ? row(g0, l.p0, sched0) : null, r1 = currentFeed ? row(g1, l.p1, sched1) : null;
       const at = (x, sched) => x && x.live ? { sched: hhmm(sched), exp: x.exp, delay: x.delay, live: true, expMs: x.expMs ? Math.round(x.expMs) : null, phase: x.phase || null, cancel: x.cancel || null }
         : { sched: hhmm(sched), exp: hhmm(sched), delay: null, live: false, expMs: live ? nowMs + (sched - T) * 1000 : null, cancel: x?.cancel || null };
       // (v33.1) senza la riga del pannello fermata valgono i tempi usati dalla ricerca (ritardi e anticipi del feed), non l'orario programmato
@@ -676,17 +702,17 @@ function present({ opts, T, live, ymd, nowMs, walkOnly, noStops, D = null, pr = 
       } catch { /* senza tracciato: si disegnano le fermate */ }
       const stopsOn = []; for (let p = l.p0; p <= l.p1; p++) { const x = stopInfo(P.stops[p]); stopsOn.push([x.lat, x.lon, x.name]); }
       legs.push({ tipo: 'mezzo', src: i, route: P.rk, mode: P.mode, tripId: tid, line: r.name || trip.route, color: r.color || null, headsign: trip.headsign || G.stops[st.s[st.s.length - 1]] || null,
-        da: { ...stopInfo(g0), ...dep }, a: { ...stopInfo(g1), ...arr }, fermate: l.p1 - l.p0, pos: [l.p0, l.p1], veh: r0?.veh || null, vehicle: r0?.vehicle || null,
+        da: { ...stopInfo(g0), ...dep, giorno: civilDay(sched0) }, a: { ...stopInfo(g1), ...arr, giorno: civilDay(sched1) },
+        giornoServizio: l.L.ymd, fermate: l.p1 - l.p0, pos: [l.p0, l.p1], veh: r0?.veh || null, vehicle: r0?.vehicle || null,
         trk: r0 ? (r0.trk ?? (r0.veh ? 3 : r0.live ? 2 : 0)) : 0, shape, stops: stopsOn, ...(cambioMin != null ? { cambioMin, aRischio, ...(persa ? { persa } : {}) } : {}) });
     }
-    const first = legs.find(x => x.tipo === 'mezzo'), last = [...legs].reverse().find(x => x.tipo === 'mezzo');
     // a piedi prima della prima corsa e dopo l'ultima (anche i cambi a piedi fuori dai mezzi)
     const iF = o.legs.findIndex(l => l.t === 'ride'), iL = o.legs.length - 1 - [...o.legs].reverse().findIndex(l => l.t === 'ride');
     const accS = o.legs.slice(0, iF).reduce((x, l) => x + (l.s || 0), 0), egrS = o.legs.slice(iL + 1).reduce((x, l) => x + (l.s || 0), 0);
     // orari al minuto come nelle tratte (stesso arrotondamento del pannello fermata): partenza e arrivo coerenti con quel che si legge sotto
-    const firstDep = first ? toS(first.da.exp, T) : T;
-    const leaveS = firstDep - accS, arriveS = (last ? toS(last.a.exp, T) : T) + egrS;
-    return { parti: hhmm(leaveS), arrivi: hhmm(arriveS), partiMs: live ? Math.round(nowMs + (leaveS - T) * 1000) : null, minuti: Math.max(1, Math.round((arriveS - leaveS) / 60)),
+    const leaveS = minute(times[0]?.[0] ?? T) - accS, arriveS = minute(times.at(-1)?.[1] ?? T) + egrS;
+    return { parti: hhmm(leaveS), arrivi: hhmm(arriveS), giornoPartenza: civilDay(leaveS), giornoArrivo: civilDay(arriveS),
+      partiMs: live ? Math.round(nowMs + (leaveS - T) * 1000) : null, minuti: Math.max(1, Math.round((arriveS - leaveS) / 60)),
       cambi: Math.max(0, rides.length - 1), piedi: Math.round(walkS / 60), rischio: risk, aRischio: nRisk, famiglia: o.fam, rotte: rides.map(l => l.P.rk), tratte: legs,
       ...(D != null ? { margine: Math.max(0, Math.floor((D - arriveS) / 60)), limite: D - arriveS < C.LIMITE_S || nRisk > 0 } : {}),
       _arr: arriveS, _leave: leaveS, _persa: persaAny, _score: cost(D, arriveS, leaveS, Math.max(0, rides.length - 1), walkS, pr.W, nPen, brevi(times))

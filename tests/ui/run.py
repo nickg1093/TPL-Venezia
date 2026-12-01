@@ -60,7 +60,7 @@ with sync_playwright() as p:
         check(page.query_selector('#updated-ago') is None, "niente «ora / Ns fa» accanto all'orologio")
         cs = page.evaluate("[document.documentElement.dataset.theme, getComputedStyle(document.documentElement).colorScheme]")
         check(cs[0] == cs[1], f'controlli nativi (data, ora, menu) con il tema del sito: {cs}')
-        vp = page.get_attribute('meta[name=viewport]', 'content'); check('user-scalable=no' in vp and 'maximum-scale=1' in vp, "interfaccia non ingrandibile (solo la mappa)")
+        vp = page.get_attribute('meta[name=viewport]', 'content'); check('user-scalable=no' not in vp and 'maximum-scale=' not in vp, "zoom dell'interfaccia disponibile")
         page.set_viewport_size({'width': w, 'height': 300}); page.wait_for_timeout(500)
         col = page.evaluate("(()=>{const c=document.getElementById('controls');const b=[...c.querySelectorAll('.ibtn')].filter(x=>x.offsetParent).map(x=>Math.round(x.getBoundingClientRect().height));c.scrollTop=9999;const last=[...c.querySelectorAll('.group')].pop().getBoundingClientRect();return [c.scrollHeight>c.clientHeight, c.classList.contains('scrolls'), Math.min(...b), Math.round(last.bottom)<=c.getBoundingClientRect().bottom+1]})()")
         check(col[0] and col[1] and col[2] >= 44 and col[3], f'schermo basso: la colonna dei pulsanti scorre, pulsanti interi e ultimo gruppo raggiungibile {col}')
@@ -385,7 +385,12 @@ with sync_playwright() as p:
         check(page.evaluate("!!document.getElementById('tl-date').min && !!document.getElementById('tl-date').max"), 'selettore data limitato ai GTFS in archivio (min/max)')
         page.click('#tl-date-btn'); page.wait_for_selector('.sc .sc-d', timeout=3000)
         sc = rectf(page, '.sc'); check(sc['l'] >= -1 and sc['r'] <= w + 1 and sc['t'] >= -1 and sc['b'] <= h + 1, 'Programmato: calendario dentro lo schermo')
-        dis = page.evaluate("[...document.querySelectorAll('.sc .sc-d')].filter(b=>b.disabled).length"); check(dis > 0, f'giorni senza orari disattivati ({dis})')
+        days = page.evaluate("""() => {
+            const {min, max} = document.getElementById('tl-date');
+            return [...document.querySelectorAll('.sc .sc-d')].map(b =>
+                [b.dataset.d, b.disabled, b.dataset.d < min || b.dataset.d > max]);
+        }""")
+        check(days and all(disabled == outside for _, disabled, outside in days), 'giorni fuori dal periodo GTFS disattivati')
         if page.query_selector('.sc .sc-q [data-d]:nth-child(2)'):
             page.click('.sc .sc-q [data-d]:nth-child(2)'); page.wait_for_timeout(500); check('Domani' in page.inner_text('#tl-date-btn'), 'Programmato: «Domani» scelto')
             page.click('#tl-date-btn'); page.wait_for_selector('.sc'); page.click('.sc .sc-q [data-d]:nth-child(1)'); page.wait_for_timeout(500)
