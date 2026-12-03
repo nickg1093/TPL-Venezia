@@ -1,17 +1,19 @@
 {
  "formato": 1,
- "commit": "736967eb822d635acb92d9fb1b435e7ccb0ae625",
- "creato": "2026-12-02T23:21:18.952Z",
+ "commit": "81ab268143249635b939b4f90167521919a022ee",
+ "creato": "2026-12-03T07:40:51.118Z",
  "fissi": [
   "nav/38eed93361c1",
   "nav/c63c4b6a58c0",
   "aut/6010d7cd56eb",
+  "aut/79ea5b12d542",
   "aut/f72e67310aa5"
  ],
  "orari": [
   "nav/38eed93361c1",
   "nav/c63c4b6a58c0",
   "aut/6010d7cd56eb",
+  "aut/79ea5b12d542",
   "aut/f72e67310aa5"
  ],
  "pedoni": {
