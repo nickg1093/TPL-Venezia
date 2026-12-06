@@ -80,19 +80,19 @@ async function load(srcId, opts = {}) {
   if (!sel.pick) throw new Error('nessun GTFS valido in archivio: attendo il download (o copia lo ZIP in data/)');
   const days = opts.full ? null : window3(sel.today), key = sel.pick.hash + (days ? '@' + sel.today : '');
   if (!opts.force && loaded[srcId] === key) return null;
-  const G = await build(srcId, sel.pick, sel, days);
+  const G = await build(srcId, sel.pick, sel, days, opts.base);
   loaded[srcId] = key;
   return G;
 }
 // Legge una versione ARCHIVIATA qualsiasi per una data (modalità «Programmato», percorso in un altro giorno): solo le corse del giorno
 // prima, del giorno e del successivo. opts.full = tutte (workflow dei dati per il CDN). Non cambia la versione in uso.
 async function loadVersion(srcId, cand, ymd, opts = {}) {
-  return build(srcId, cand, { reason: `versione per la data ${ymd}`, approx: false, today: ymd }, opts.full ? null : (opts.singleDay ? [ymd] : window3(ymd)));
+  return build(srcId, cand, { reason: `versione per la data ${ymd}`, approx: false, today: ymd }, opts.full ? null : (opts.singleDay ? [ymd] : window3(ymd)), opts.base);
 }
 
 // Costruisce le strutture dal file scelto (cand = voce di gtfsstore.list).
 // days = giorni di cui caricare le corse (null = tutte).
-async function build(srcId, pick, sel, days = null) {
+async function build(srcId, pick, sel, days = null, base = null) {
   const t0 = Date.now(), log = m => console.log(`GTFS [${srcId}]: ${m} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   log(`versione scelta ${path.basename(pick.file)}: ${sel.reason}${days ? ` · corse dal ${days[0]} al ${days[days.length - 1]}` : ''}`);
   const keepSvc = days ? servicesOn(pick.info.calendar, pick.info.exByDate, days) : null, keepTrip = days ? new Set() : null, seen = new Set();
@@ -140,18 +140,22 @@ async function build(srcId, pick, sel, days = null) {
   });
   log(`${Object.keys(routes).length} linee, ${Object.keys(trips).length} viaggi, ${Object.keys(stops).length} fermate: leggo i tracciati`);
 
-  const raw = {};
-  await eachRowStream(entry('shapes.txt'), ['shape_id', 'shape_pt_sequence', 'shape_pt_lat', 'shape_pt_lon'], p => {
-    if (usedShapes.has(p.shape_id)) (raw[p.shape_id] ||= []).push(+p.shape_pt_sequence, +p.shape_pt_lat, +p.shape_pt_lon);
-  });
-  for (const id in raw) {
-    const r = raw[id], n = r.length / 3, ord = Array.from({ length: n }, (_, k) => k);
-    let sorted = true;
-    for (let k = 1; k < n; k++) if (r[3 * k] < r[3 * k - 3]) { sorted = false; break; }
-    if (!sorted) ord.sort((x, y) => r[3 * x] - r[3 * y]);
-    const f = new Float32Array(2 * n);
-    ord.forEach((k, j) => { f[2 * j] = r[3 * k + 1]; f[2 * j + 1] = r[3 * k + 2]; });
-    shapePts[id] = f; delete raw[id];
+  const sharedShapes = base?.meta?.hash === sig ? base.shapePts : null;
+  if (sharedShapes) Object.assign(shapePts, sharedShapes);
+  else {
+    const raw = {};
+    await eachRowStream(entry('shapes.txt'), ['shape_id', 'shape_pt_sequence', 'shape_pt_lat', 'shape_pt_lon'], p => {
+      if (usedShapes.has(p.shape_id)) (raw[p.shape_id] ||= []).push(+p.shape_pt_sequence, +p.shape_pt_lat, +p.shape_pt_lon);
+    });
+    for (const id in raw) {
+      const r = raw[id], n = r.length / 3, ord = Array.from({ length: n }, (_, k) => k);
+      let sorted = true;
+      for (let k = 1; k < n; k++) if (r[3 * k] < r[3 * k - 3]) { sorted = false; break; }
+      if (!sorted) ord.sort((x, y) => r[3 * x] - r[3 * y]);
+      const f = new Float32Array(2 * n);
+      ord.forEach((k, j) => { f[2 * j] = r[3 * k + 1]; f[2 * j + 1] = r[3 * k + 2]; });
+      shapePts[id] = f; delete raw[id];
+    }
   }
 
   G.calendar = pick.info.calendar; G.exByDate = pick.info.exByDate;   // già letti da gtfsstore (stessi dati usati per scegliere la versione)

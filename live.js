@@ -628,10 +628,10 @@ function rtSample(id) {
 }
 // ---- GTFS PER DATA (modalità "Pianificato") ----
 // In memoria c'è la versione in uso OGGI (D). Per una data diversa si sceglie nell'archivio la versione con servizi quel giorno (più recente tra le valide);
-// se è un'altra si carica a richiesta in `alt` (UNA sola alternativa per servizio: la memoria di Render gratuito è limitata) e intanto si risponde "in caricamento".
+// Si riusano versione e giorni già presenti. Restano al massimo tre alternative per servizio, per coprire la mezzanotte.
 const catalog = {};   // servizio -> versioni in archivio (con calendari), aggiornato a ogni rivalutazione
 const alt = {}, altBusy = {}, altErr = {};
-memoria.quando(() => { for (const key of Object.keys(alt)) if (!altBusy[key]) alt[key] = null; dropStopsCache(); });
+memoria.quando(level => { if (level !== 'preventivo') for (const key of Object.keys(alt)) if (!altBusy[key]) delete alt[key]; dropStopsCache(); });
 async function refreshCatalog(id) { try { catalog[id] = await store.list(id); } catch (e) { console.error(`archivio GTFS [${id}]:`, e.message); } }
 // Ritorna { G } pronto, { loading: true } (caricamento in corso), { busy: true } (memoria alta, riprovare), { none: true } (nessuna versione copre la data) o { error }
 function dataFor(id, date, singleDay = false) {
@@ -639,14 +639,26 @@ function dataFor(id, date, singleDay = false) {
   const r = store.choose(catalog[id] || [], date);
   if (!r.pick || r.approx) return { none: true };
   // in memoria ci sono solo le corse di ieri, oggi e domani: per un'altra data servono le corse del giorno prima, del giorno e del successivo
-  const hash = r.pick.hash, key = hash + '@' + date, slot = singleDay ? id + ':adiacente' : id;
-  if (alt[slot]?.key === key) return { G: alt[slot].G };
+  const hash = r.pick.hash, key = hash + '@' + date, slot = singleDay ? id + ':' + date : id;
+  const days = singleDay ? [date] : gtfs.window3(date);
+  let candidates = [D[id], ...Object.entries(alt).filter(([k]) => k === id || k.startsWith(id + ':')).map(([, v]) => v.G)];
+  for (const G of candidates) {
+    if (G?.meta?.hash !== hash) continue;
+    if (!G.meta.days || days.every(d => G.meta.days.includes(d))) return { G };
+  }
   if (altErr[slot]?.key === key && Date.now() - altErr[slot].t < 30000) return { error: altErr[slot].msg };
   if (!altBusy[slot]) {
-    if (!memoria.libera()) return { busy: true };                           // memoria alta: si rimanda (l'app riprova), il servizio di oggi non si tocca
-    if (alt[slot]) { alt[slot] = null; memoria.pulizia(); }
-    const loading = singleDay ? gtfs.loadVersion(id, r.pick, date, { singleDay: true }) : orari.perData(id, r.pick, date, D[id]);
-    altBusy[slot] = loading.then(G => { alt[slot] = { key, G }; delete altErr[slot]; })
+    // Un caricamento alla volta, anche tra bus e navigazione: ogni lettura ZIP ha un picco temporaneo.
+    if (Object.keys(altBusy).length) return { loading: true };
+    const slots = Object.keys(alt).filter(k => k === id || k.startsWith(id + ':'));
+    if (alt[slot]) delete alt[slot];
+    if (slots.length >= 3) delete alt[slots[0]];
+    candidates = [D[id], ...Object.entries(alt).filter(([k]) => k === id || k.startsWith(id + ':')).map(([, v]) => v.G)];
+    for (const k of Object.keys(altErr)) if (k !== slot) delete altErr[k];
+    if (!memoria.libera() && !memoria.recupera()) return { busy: true };
+    const base = candidates.find(G => G?.meta?.hash === hash) || D[id];
+    const loading = orari.perData(id, r.pick, date, base, { singleDay });
+    altBusy[slot] = loading.then(G => { alt[slot] = { key, G }; delete altErr[slot]; memoria.pulizia(true); })
       .catch(e => { altErr[slot] = { key, t: Date.now(), msg: e.message }; console.error(`GTFS [${id}] versione per ${date}:`, e.message); })
       .finally(() => { delete altBusy[slot]; });
   }
@@ -677,12 +689,13 @@ async function adopt(id, { force = false } = {}) {
   return (busy[id] = (async () => {
     try {
       await refreshCatalog(id);
-      const g = await gtfs.load(id, { sample: rtSample(id), force });
+      const g = await gtfs.load(id, { sample: rtSample(id), force, base: D[id] });
       if (!g) return false;
       const same = D[id]?.meta?.hash === g.meta.hash;                        // stessa versione, giorno nuovo: stesse corse, il tracciamento continua
       D[id] = g; const s8 = S[id];
       if (!same) { s8.hist.clear(); s8.vs.clear(); s8.snap.clear(); s8.sig.clear(); s8.owner.clear(); s8.ended.clear(); s8.state = {}; s8.live = {}; }
-      ready[id] = true; version++; dropStopsCache(); alt[id] = null;
+      ready[id] = true; version++; dropStopsCache(); delete alt[id];
+      memoria.pulizia(true);
       refresh(id);
       console.log(same ? `GTFS statico [${id}]: nuovo giorno, corse dal ${g.meta.days[0]} al ${g.meta.days[2]} (${g.tripIds.length})`
         : `GTFS statico [${id}] in uso: ${g.meta.file} (${g.meta.reason})`);

@@ -11,9 +11,9 @@ const ALTO = (+process.env.MEM_ALTO_MB || 400) * MB, CRITICO = (+process.env.MEM
 const azioni = [];
 let livello = 'ok', picco = 0, eventi = 0;
 const rss = () => process.memoryUsage.rss();
-// raccolta della memoria liberata (solo se il processo è avviato con --expose-gc, come in package.json): al massimo ogni 30 s
+// Raccolta della memoria liberata (--expose-gc): ogni 30 s, oppure alla fine di un caricamento GTFS.
 let ultimaPulizia = 0;
-const pulizia = () => { if (typeof global.gc === 'function' && Date.now() - ultimaPulizia > 30000) { ultimaPulizia = Date.now(); try { global.gc(); } catch { /* niente */ } } };
+const pulizia = (fineCaricamento = false) => { if (typeof global.gc === 'function' && (fineCaricamento || Date.now() - ultimaPulizia > 30000)) { ultimaPulizia = Date.now(); try { global.gc(); } catch { /* niente */ } } };
 function misura() {
   const r = rss(), lv = r >= CRITICO ? 'critico' : r >= ALTO ? 'alto' : 'ok';
   if (r > picco) picco = r;
@@ -33,6 +33,12 @@ module.exports = {
   livello: () => livello,
   critico: () => misura() === 'critico',
   libera: (mb = 60) => misura() === 'ok' && rss() + mb * MB < ALTO,      // c'è spazio per un lavoro che occupa ~mb MB? (orari di un'altra data: ~50-60 MB)
+  recupera: (mb = 60) => {
+    // Anche sotto 400 MB gli indici inutilizzati possono impedire la riserva per il prossimo caricamento.
+    for (const f of azioni) { try { f('preventivo'); } catch (e) { console.error('memoria: recupero non riuscito', e.message); } }
+    pulizia();
+    return misura() === 'ok' && rss() + mb * MB < ALTO;
+  },
   quando: fn => { azioni.push(fn); },                                    // da chiamare quando la memoria è alta (liberare cache ricostruibili)
   pulizia,
   stato: () => ({ rss_MB: Math.round(rss() / MB), picco_MB: Math.round(picco / MB), livello, eventi, soglie_MB: { alto: ALTO / MB, critico: CRITICO / MB } }),

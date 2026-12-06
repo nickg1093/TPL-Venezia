@@ -77,7 +77,7 @@ function checkGiorno(j, src, v) {
 }
 // Strutture degli orari come gtfs.js (build), dalle corse dei giorni (file già controllati) e da fermate/linee/tracciati della versione
 // in uso (base: stessa impronta). Oggetto nuovo: le cache interne (servizi, indici) restano separate da quelle della base.
-function ricostruisci(base, giorni, date) {
+function ricostruisci(base, giorni, date, singleDay = false) {
   const G = gtfs.empty();
   for (const k of ['routes', 'stops', 'stopLoc', 'routeShapes', 'shapePts', 'calendar', 'exByDate', 'nameToStopIds', 'stopBaseNames', 'stopIsRequest']) G[k] = base[k];
   const rows = new Map();
@@ -101,8 +101,8 @@ function ricostruisci(base, giorni, date) {
   G.tripIds.forEach((tid, n) => { const s = G.stopTimes.get(tid).s; for (let i = 0; i < s.length; i++) { const p = at[s[i]] || 0; G.stopIndex[s[i]][p] = n; G.stopIndex[s[i]][p + 1] = i; at[s[i]] = p + 2; } });
   for (const sid in base.stopIndex) if (!G.stopIndex[sid]) G.stopIndex[sid] = new Int32Array(0);
   ids.attach(G);
-  const days = gtfs.window3(date);
-  G.meta = { ...base.meta, reason: `versione per la data ${date} (orari dal CDN)`, today: date, loadedAt: Date.now(), days, key: base.meta.hash + '@' + date, cdn: true };
+  const days = singleDay ? [date] : gtfs.window3(date);
+  G.meta = { ...base.meta, reason: `versione per la data ${date} (orari dal CDN)`, today: date, loadedAt: Date.now(), days, key: base.meta.hash + '@' + (singleDay ? 'giorno:' : '') + date, cdn: true };
   return G;
 }
 
@@ -124,7 +124,7 @@ async function scarica(rel) {
   }
   throw last || new Error('CDN non configurato');
 }
-async function dalCdn(id, pick, date, base) {
+async function dalCdn(id, pick, date, base, singleDay) {
   const cur = remote?.get?.(), v = pick.hash.slice(0, 12);
   if (!cur || !cur.orari?.has(`${id}/${v}`)) throw new Error('versione non ancora sul CDN');
   const ik = `${cur.commit}|${id}/${v}`;
@@ -136,7 +136,7 @@ async function dalCdn(id, pick, date, base) {
     indici.set(ik, idx);
   }
   const giorni = [];
-  for (const d of gtfs.window3(date)) {
+  for (const d of singleDay ? [date] : gtfs.window3(date)) {
     const name = idx.giorni[d];
     if (name === undefined) throw new Error(`giorno ${d} assente`);
     if (name === 0) continue;                         // nessuna corsa quel giorno
@@ -145,13 +145,13 @@ async function dalCdn(id, pick, date, base) {
     const j = checkGiorno(JSON.parse(buf), id, v); if (!j) throw new Error(`file del ${d} non valido`);
     giorni.push(j);
   }
-  return ricostruisci(base, giorni, date);
+  return ricostruisci(base, giorni, date, singleDay);
 }
 // base = orari in uso oggi (live.js). Sempre un risultato esatto: CDN se possibile, altrimenti ZIP.
-async function perData(id, pick, date, base = null) {
+async function perData(id, pick, date, base = null, opts = {}) {
   if (remote && base?.meta?.hash === pick.hash) {
     try {
-      const G = await dalCdn(id, pick, date, base);
+      const G = await dalCdn(id, pick, date, base, opts.singleDay);
       console.log(`GTFS [${id}]: orari del ${date} dal CDN (${G.tripIds.length} corse)`);
       return G;
     } catch (e) {
@@ -159,7 +159,7 @@ async function perData(id, pick, date, base = null) {
       if (avvisato !== k) { avvisato = k; console.log(`GTFS [${id}]: orari del ${date} dallo ZIP (CDN: ${e.message})`); }
     }
   }
-  return gtfs.loadVersion(id, pick, date);
+  return gtfs.loadVersion(id, pick, date, { ...opts, base });
 }
 
 module.exports = { FORMATO, giorno, versione, ricostruisci, checkIndice, checkGiorno, perData, init, sha16 };

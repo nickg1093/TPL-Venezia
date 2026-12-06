@@ -92,22 +92,25 @@ function planParams(u) {
   const prefs = { mezzi, cambi: cambi == null ? undefined : +cambi, piediMax: pmax == null ? undefined : +pmax, passo: one('passo', ['lento', 'normale', 'veloce']),
     margine: one('margine', ['normale', 'largo']), pref: one('pref', ['equilibrata', 'veloce', 'cambi', 'piedi']), escludi: new Set(routesParam(u, 'escludi', 8)) };
   const piediReale = q(u, 'piedir') === '1' && piediM != null;   // «tutto a piedi» misurato lungo le strade dal telefono
-  return { da, a, secs: t ? t.secs : null, date: t ? t.date : null, piediM, piediReale, entro, prefs, ...plannerGtfs(t, entro) };
+  return { da, a, secs: t ? t.secs : null, date: t ? t.date : null, piediM, piediReale, entro, prefs, ...plannerGtfs(t, entro, mezzi) };
 }
 // orari per il pianificatore in un'altra data: la stessa versione dei GTFS usata dalla modalità «Programmato» (live.dataFor),
 // in ordine [aut, nav] come in percorso.js. null = orari in uso adesso.
-function plannerGtfs(t, entro) {
+function plannerGtfs(t, entro, mezzi) {
   const cal = require('./calendar'), now = cal.romeParts(), date = t?.date || now.ymd;
   const src = ['aut', 'nav'];
-  const Gs = src.map(i => gtfsFor(i, date).G || null);
-  if (!Gs[0] && !Gs[1]) throw fail(404, NO_GTFS);
+  const enabled = i => !mezzi || (i === 'nav' ? mezzi.has('nav') : mezzi.has('bus') || mezzi.has('tram'));
+  // Le fermate dei mezzi esclusi restano utili per accessi e cambi a piedi, senza caricarne altri orari.
+  const Gs = src.map(i => enabled(i) ? gtfsFor(i, date, true).G || null : D[i]);
+  if (!Gs.some((G, n) => enabled(src[n]) && G)) throw fail(404, NO_GTFS);
   const sec = t?.secs ?? now.secs, horizon = percorso.C.HORIZON_S;
   const other = (entro ? sec < 21600 + horizon : sec < 23400) ? cal.addDays(date, -1) :
     !entro && sec + horizon >= 86400 ? cal.addDays(date, 1) : null;
   if (!other) return { Gs };
   const adjacent = src.map((i, n) => {
+    if (!enabled(i)) return Gs[n];
     const hash = live.hashFor(i, other);
-    if (hash && hash === Gs[n]?.meta?.hash) return Gs[n];
+    if (hash && hash === Gs[n]?.meta?.hash && Gs[n].meta.days?.includes(other)) return Gs[n];
     return hash ? gtfsFor(i, other, true).G || null : null;
   });
   return adjacent.some((G, n) => G !== Gs[n]) ? { Gs, feedsByDay: { [other]: adjacent } } : { Gs };
@@ -217,7 +220,7 @@ const validStyle = st => {
   const hex = v => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : null);
   return st && (st.shape === 'tile' || st.shape === 'circle') && hex(st.bg) && hex(st.fg) ? { shape: st.shape, bg: hex(st.bg), fg: hex(st.fg) } : null;
 };
-const ABOUT_VERSION = 'v34';
+const ABOUT_VERSION = 'v34.1';
 // elenco delle fermate [id, nome, lat, lon, fonte] (stesso formato di /api/stops; lo usa anche la skill Alexa)
 function stopsOut() {
   const out = [];
@@ -316,7 +319,7 @@ const API = new Map(Object.entries({
         const r = gtfsFor(i, date); if (r.none) { errors.push(`${i === 'nav' ? 'navigazione' : 'automobilistico'}: nessun GTFS in archivio copre questa data`); continue; }
         for (const v of schedule.positionsNow(r.G, secs, date))
           vehicles.push({ ...v, tripId: v.id, id: `${i}:${v.id}`, src: i, routeId: v.routeId ? `${i}:${v.routeId}` : null });
-      } catch (e) { if (e.code === 409) { errors.push(e.message); continue; } errors.push(`${i}: errore`); console.error('scheduled', i, e.message); }
+      } catch (e) { if (e.code === 409 || e.code === 503) throw e; errors.push(`${i}: errore`); console.error('scheduled', i, e.message); }
     }
     return { updated: Date.now(), error: errors.join('; ') || null, version: live.version(), ready, vehicles };
   } },

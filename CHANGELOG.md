@@ -4,6 +4,13 @@ Riepilogo per versione delle modifiche che contano per chi usa o mantiene l'app.
 gli utenti è nell'app (Informazioni → Novità, generato da `public/js/guida.js`).
 
 
+## v34.1 — 6 dicembre 2026
+
+- Riuso dei giorni GTFS già caricati per il pianificatore, anche tra ricerca diretta e passaggio della mezzanotte.
+- Caricamento dei soli mezzi e giorni necessari, con una lettura pesante alla volta e condivisione dei tracciati della stessa versione.
+- Recupero preventivo delle cache ricostruibili e raccolta dei temporanei dopo la lettura. Le soglie di protezione della memoria sono conservate.
+- Risposte temporanee 409/503 anche nella modalità Programmato, così l'app applica l'attesa già prevista.
+
 ## Marea: fonte di riserva ISPRA — 27/11/2026
 - **Causa**: dal 26/11/2026 pomeriggio il firewall (Imperva) del portale dati.venezia.it risponde HTTP 403 ai server cloud (Render, GitHub Actions): il livello restava fermo e il workflow «Archivio marea» falliva. Dal browser di casa il portale risponde ancora.
 - **Server** (`tide.js`): se il Centro Maree non risponde o è fermo, livello dalla stazione ISPRA di Punta della Salute (`venezia.isprambiente.it/dati/Dati2.xml`, CC BY 4.0, ZMPS, ora solare). Su 403/429 pausa crescente (5→30 min) senza altri tentativi; tendenza «osservata» solo con dati recenti; campi `fonte`, `forecastSource`, `forecastAgeMin` in `/api/tide`. Le previsioni restano del Centro Maree (ultime ricevute).

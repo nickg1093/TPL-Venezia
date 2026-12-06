@@ -1,5 +1,15 @@
 # STATO DEL PROGETTO — da leggere per primo in ogni nuova conversazione
 
+## Correzione del 6 dicembre 2026 — server v34.1
+
+- Pianificatore per altre date. Riusa la versione e i giorni già presenti in memoria, compresi quelli caricati per il passaggio della mezzanotte. Carica un solo giorno per volta e soltanto i mezzi ammessi dalla ricerca.
+- Caricamenti delle date serializzati tra bus e navigazione, cache limitata a tre alternative per servizio. Recupero preventivo degli indici ricostruibili quando manca il margine per una nuova lettura. Raccolta dei temporanei al termine del caricamento.
+- Stessa versione GTFS. I tracciati vengono condivisi anche nella riserva ZIP, e i file giornalieri CDN supportano il caricamento del solo giorno richiesto. Le impronte restano obbligatorie.
+- API della mappa programmata. I caricamenti e i rifiuti temporanei restituiscono 409/503 con il normale percorso di attesa dell'app.
+- Pubblicazione su Render da eseguire manualmente. `/api/about` deve riportare v34.1 dopo il deploy. L'interfaccia resta alla versione v34.
+- Collaudo su Node 22.23.5. Le 38 prove mirate passano e il controllo dell'interfaccia su sei dimensioni termina con zero errori. La suite completa passa 473 prove su 476. Gli stessi tre errori sono riprodotti su `9e9288a` prima della modifica, due confronti Alexa sensibili ai fine riga Windows e una prova T1 priva di corse nei dati della domenica.
+- Verifica HTTP locale con GTFS reali e realtime simulato. Ricerche del 6 e 7 dicembre, corse dopo mezzanotte, percorso bus Mestre FS–Piazzale Roma, partenze e mappa programmata del 7 rispondono 200. Picco osservato del processo circa 324 MB, poi circa 200 MB. La memoria di produzione richiede verifica dopo il deploy.
+
 ## Aggiornamento del 1 dicembre 2026
 
 - Marea: CPSM come prima scelta per livello e previsione. Il riquadro ACTV è la prima riserva per entrambi, poi la rete ISPRA è l'ultima riserva per il livello osservato. Manca una fonte pubblica ISPRA di estremali numerici verificata. Il livello ACTV ha l'ora di consultazione, perché il riquadro non indica l'ora della misura.

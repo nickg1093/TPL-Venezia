@@ -101,6 +101,12 @@ test('server: orari di un\'altra data scaricati dal CDN (finto, locale); file al
     assert.ok(G.meta.cdn, 'dal CDN'); assert.ok(richieste >= 2);
     const zip = await gtfs.loadVersion('nav', c, date);
     assert.deepStrictEqual(G.tripIds, zip.tripIds);
+    const solo = await orari.perData('nav', c, date, oggi, { singleDay: true });
+    assert.deepStrictEqual(solo.meta.days, [date], 'CDN: carica soltanto il giorno richiesto');
+    const soloZip = await gtfs.loadVersion('nav', c, date, { singleDay: true, base: oggi });
+    assert.deepStrictEqual(solo.tripIds, soloZip.tripIds);
+    assert.notEqual(solo.meta.key, G.meta.key, 'indici separati per giorno singolo e finestra completa');
+    for (const shape of Object.keys(oggi.shapePts)) assert.strictEqual(soloZip.shapePts[shape], oggi.shapePts[shape], 'tracciati condivisi soltanto con la stessa versione');
     guasto = true; orari.init({ remote: fake });
     const G2 = await orari.perData('nav', c, giorno(6), oggi);
     assert.ok(!G2.meta.cdn, 'file alterato: dallo ZIP');
