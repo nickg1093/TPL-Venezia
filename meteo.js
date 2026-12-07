@@ -25,7 +25,7 @@ const FEED = [
 ];
 const FONTI = {
   cpsm: { nome: 'Centro Previsioni e Segnalazioni Maree – Comune di Venezia (Open Data)', url: 'https://dati.venezia.it', note: 'Dati automatici non validati; orari in UTC+1 fisso.' },
-  veporto: { nome: 'vePORTO – Autorità di Sistema Portuale del Mare Adriatico Settentrionale', url: 'https://veporto.it', note: 'Visibilimetri portuali.' },
+  veporto: { nome: 'Autorità di Sistema Portuale del Mare Adriatico Settentrionale', url: 'https://veporto.it', note: 'Visibilimetri portuali.' },
   metar: { nome: 'METAR LIPZ – Venezia Tessera, aeroporto Marco Polo (NOAA Aviation Weather Center)', url: 'https://aviationweather.gov', note: 'Osservazione aeroportuale, non lagunare; umidità derivata da temperatura e rugiada.' }
 };
 
@@ -181,7 +181,7 @@ function stop() { avviato = false; for (const s of stato.values()) { clearTimeou
 
 // ---- uscita (solo cache) ----
 const fmtOra = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-const NOME_FONTE = { cpsm: 'Centro Maree', veporto: 'vePORTO', metar: 'METAR LIPZ' };
+const NOME_FONTE = { cpsm: 'Centro Maree', veporto: 'Autorità portuale', metar: 'METAR LIPZ' };
 function voce(x, ora) {
   const f = FEED.find(z => z.fonte === x.fonte), eta = x.misuratoMs != null ? Math.round((ora - x.misuratoMs) / 1000) : null;
   const futuro = eta != null && eta < -300, fresco = eta != null && !futuro && eta * 1000 <= f.vecchio;
@@ -223,7 +223,7 @@ function statoFonti() {
 }
 function snapshot(filtri = {}) {
   return { aggiornato: new Date(opz.adesso()).toISOString(), fusoOrario: 'Europe/Rome', misure: misure(filtri), fonti: FONTI, stato: statoFonti(),
-    note: 'Ultima osservazione per sensore, senza storico. «fresco» = misura entro la cadenza attesa della fonte (Centro Maree e vePORTO 25 min, METAR 100 min). Direzione del vento = provenienza.' };
+    note: 'Ultima osservazione per sensore, senza storico. «fresco» = misura entro la cadenza attesa della fonte (Centro Maree e Autorità portuale 25 min, METAR 100 min). Direzione del vento = provenienza.' };
 }
 function diagnosi() {
   const ora = opz.adesso(), out = {};

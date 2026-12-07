@@ -54,7 +54,7 @@ function waterSrc(w) {
 const fogEvidence = f => [
   f.confirmed ? 'Modifiche comunicate da ACTV' : 'Possibili modifiche dedotte dal piano ACTV',
   f.basis === 'telegram' && f.threshold ? `soglia dal messaggio: sotto ${f.threshold} m` :
-    f.basis === 'sensors' && f.threshold ? `soglia stimata da vePORTO: sotto ${f.threshold} m` : 'soglia operativa da verificare'
+    f.basis === 'sensors' && f.threshold ? `soglia stimata dalle misure di visibilità: sotto ${f.threshold} m` : 'soglia operativa da verificare'
 ].join(' · ');
 const planList = rows => `<ul>${rows.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
 function planHtml(title, source, details, url) {
@@ -204,7 +204,7 @@ function render() {
   const item = a => {
     const links = [safeUrl(a.url) && `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${/^https:\/\/(t|telegram)\.me\//.test(a.url) ? 'Apri il messaggio' : 'Leggi l\'avviso completo'}</a>`,
       a.tgUrl && a.tgUrl !== a.url && safeUrl(a.tgUrl) && `<a href="${esc(a.tgUrl)}" target="_blank" rel="noopener noreferrer">Messaggio Telegram</a>`].filter(Boolean).join('');
-    const source = a.fog && a.source === 'auto' ? 'Stimato da vePORTO' : SRC[a.source] || '';
+    const source = a.fog && a.source === 'auto' ? 'Stima da visibilimetri' : SRC[a.source] || '';
     return `<article class="av${a.id === highlight ? ' hl' : ''}${a.resolved ? ' ok' : ''}" id="av-${esc(a.id)}" tabindex="-1"><div class="av-top"><span class="av-src">${a.resolved ? icon('check', 'sm') : ''}${esc(source)}</span>${effTag(a)}<span class="av-when">${esc(validity(a))}</span></div>`
       + `<h3>${esc(a.title)}</h3>${a.text ? `<p>${esc(a.text)}</p>` : ''}`
       + (a.water ? planHtml(`Piano acqua alta ACTV per +${a.water.level} cm`, waterSrc(a.water), planList(a.water.plan || []), a.water.url) : '')
@@ -237,7 +237,7 @@ function fogHtml(fog) {
   const sections = (fog.sections || []).map(s => `<p><b>Sotto ${esc(s.threshold)} m</b></p>${planList(s.rows)}`).join('');
   const updates = (fog.updates || []).map(u => `<li>${esc(fmt(u.at))} · ${esc(u.text)}${safeUrl(u.url) ? ` <a href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Messaggio Telegram</a>` : ''}</li>`).join('');
   const details = `
-    <p><b>Visibilimetri vePORTO</b></p><ul>${readings}</ul>
+    <p><b>Visibilimetri dell’Autorità portuale</b></p><ul>${readings}</ul>
     ${sections}${updates ? `<p><b>Messaggi precedenti</b></p><ul>${updates}</ul>` : ''}`;
   return planHtml('Piano Nebbia ACTV', `<span class="av-wsrc muted">${esc(fogEvidence(fog))}</span>`, details, fog.url);
 }

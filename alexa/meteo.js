@@ -5,7 +5,7 @@
 // detta per esteso; la raffica è il massimo dell'intervallo di misura, non un record.
 const P = require('./parlato');
 
-const FONTE = 'Centro Maree del Comune di Venezia, vePORTO e METAR dell\'aeroporto Marco Polo';
+const FONTE = 'Centro Maree del Comune di Venezia, Autorità portuale e METAR dell\'aeroporto Marco Polo';
 // stazioni dette -> nomi nella cache (/api/meteo); «laguna» e «Venezia» = sintesi
 const STAZIONI = {
   san_servolo: { nome: 'San Servolo', sensori: ['San Servolo'] },
@@ -102,7 +102,7 @@ function generica(m, cat) {
 }
 // visibilità generica: i visibilimetri della laguna; senza di loro, l'aeroporto detto come tale
 function visibilitaGenerica(m) {
-  const lag = fresche(m.visibilita).filter(x => x.fonte === 'vePORTO' && x.valore != null);
+  const lag = fresche(m.visibilita).filter(x => x.codiceFonte === 'veporto' && x.valore != null);
   if (!lag.length) {
     const a = fresche(m.visibilita).find(x => x.fonte === 'METAR LIPZ' && x.valore != null);
     return a ? { voce: `Non ho misure recenti dei visibilimetri in laguna. ${fraseVis(a)}`, righe: [a] } : { voce: 'Non ho misure recenti della visibilità in questo momento.', righe: [], vuoto: true };
@@ -144,7 +144,7 @@ function confronto(m, cat = 'vento') {
     return { voce: `Fa più ${cat === 'caldo' ? 'caldo' : 'freddo'} ${dove(x)}: ${gradi(x.valore)}.`, righe: s };
   }
   if (cat === 'visibilita' || cat === 'nebbia') {
-    const ok = comparabili(fresche(m.visibilita).filter(x => x.valore != null && x.fonte === 'vePORTO'));
+    const ok = comparabili(fresche(m.visibilita).filter(x => x.valore != null && x.codiceFonte === 'veporto'));
     if (!ok.length) return { voce: 'Non ho misure recenti dei visibilimetri in laguna.', righe: [], vuoto: true };
     const x = [...ok].sort((a, b) => a.valore - b.valore)[0];
     return { voce: `La visibilità più bassa è ${dove(x)}: ${distanza(x.valore, x.limite)}.`, righe: ok };
@@ -238,7 +238,7 @@ function riga(x) {
 async function notevole(C) {
   let m; try { m = await leggi(C); } catch { return null; }
   const p = [];
-  const neb = fresche(m.visibilita).filter(x => x.valore != null && x.valore < 1000 && x.fonte === 'vePORTO');
+  const neb = fresche(m.visibilita).filter(x => x.valore != null && x.valore < 1000 && x.codiceFonte === 'veporto');
   if (neb.length) p.push(`nebbia ${P.elenco(neb.map(x => `${dove(x)}, ${distanza(x.valore, x.limite)}`))}`);
   const rf = comparabili(fresche(m.vento).filter(x => x.raffica != null && x.fonte === 'Centro Maree').concat()).filter(x => x.raffica >= 50).sort((a, b) => b.raffica - a.raffica)[0];
   const forte = rf || fresche(m.vento).filter(x => x.velocita != null && x.velocita >= 35 && x.fonte === 'Centro Maree').sort((a, b) => b.velocita - a.velocita)[0];
