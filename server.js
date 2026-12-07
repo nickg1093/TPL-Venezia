@@ -222,7 +222,7 @@ const validStyle = st => {
   const hex = v => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : null);
   return st && (st.shape === 'tile' || st.shape === 'circle') && hex(st.bg) && hex(st.fg) ? { shape: st.shape, bg: hex(st.bg), fg: hex(st.fg) } : null;
 };
-const ABOUT_VERSION = 'v34.3';
+const ABOUT_VERSION = 'v34.4';
 // elenco delle fermate [id, nome, lat, lon, fonte] (stesso formato di /api/stops; lo usa anche la skill Alexa)
 function stopsOut() {
   const out = [];
@@ -315,15 +315,16 @@ const API = new Map(Object.entries({
     res.end(ent.gz);
   } },
   '/api/scheduled': { fn: u => {
-    const errors = [], vehicles = [], { secs, date } = timeParams(u);
+    const errors = [], vehicles = [], coverage = {}, { secs, date } = timeParams(u);
     for (const i of wanted(u)) {
       try {
-        const r = gtfsFor(i, date); if (r.none) { errors.push(`${i === 'nav' ? 'navigazione' : 'automobilistico'}: nessun GTFS in archivio copre questa data`); continue; }
+        const r = gtfsFor(i, date); if (r.none) { coverage[i] = 'missing'; errors.push(`${i === 'nav' ? 'navigazione' : 'automobilistico'}: nessun GTFS in archivio copre questa data`); continue; }
+        coverage[i] = r.G?.meta ? (schedule.scheduleMode(r.G, date) === 'approx' ? 'approx' : 'available') : 'unknown';
         for (const v of schedule.positionsNow(r.G, secs, date))
           vehicles.push({ ...v, tripId: v.id, id: `${i}:${v.id}`, src: i, routeId: v.routeId ? `${i}:${v.routeId}` : null });
-      } catch (e) { if (e.code === 409 || e.code === 503) throw e; errors.push(`${i}: errore`); console.error('scheduled', i, e.message); }
+      } catch (e) { if (e.code === 409 || e.code === 503) throw e; coverage[i] = 'unknown'; errors.push(`${i}: errore`); console.error('scheduled', i, e.message); }
     }
-    return { updated: Date.now(), error: errors.join('; ') || null, version: live.version(), ready, vehicles };
+    return { updated: Date.now(), error: errors.join('; ') || null, version: live.version(), ready, vehicles, coverage: { date, per: coverage } };
   } },
   '/api/stops': { raw: (u, req, res) => {
     let gz = live.stopsCache();

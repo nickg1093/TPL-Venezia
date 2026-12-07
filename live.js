@@ -672,17 +672,35 @@ function hashFor(id, date) {
   const r = store.choose(catalog[id] || [], date);
   return r.pick && !r.approx ? r.pick.hash : null;
 }
+// Metadati informativi: nessun download e nessuna nuova selezione della versione.
+function periodoGtfs(info) {
+  const valid = d => cal.isYmd(d) && d > '00000000' && d < '99999999';
+  if (valid(info?.feedStart) && valid(info?.feedEnd) && info.feedStart <= info.feedEnd)
+    return { from: info.feedStart, to: info.feedEnd, basis: 'feed' };
+  const cov = info?.cover;
+  return valid(cov?.min) && valid(cov?.max) && cov.min <= cov.max
+    ? { from: cov.min, to: cov.max, basis: 'calendar' } : null;
+}
 // Date selezionabili: dal primo all'ultimo giorno coperto dalle versioni in archivio (calendari + eccezioni), per ciascun servizio e in totale.
 function dateRange() {
-  const per = {}; let min = '99999999', max = '00000000';
+  const per = {}, today = cal.romeYmd(); let min = '99999999', max = '00000000';
   for (const id of IDS) {
     const c = (catalog[id] || []).filter(x => x.info), b = c.map(x => x.info.cover.max).sort().pop();
     let a = c.map(x => x.info.cover.min).sort()[0]; if (a && a < cal.romeYmd()) a = cal.romeYmd();   // solo date di oggi e future
     per[id] = { min: a || null, max: b || null, versions: c.map(x => ({ file: path.basename(x.file), from: x.info.from, to: x.info.cover.max })).sort((p, q) => p.from.localeCompare(q.from)) };
+    const G = D[id], meta = G?.meta;
+    const loaded = meta && c.find(x => x.hash === meta.hash);
+    per[id].inUse = meta ? {
+      period: periodoGtfs(loaded?.info || { cover: meta.coverage }),
+      approximate: !!meta.approx || !cal.activeServices(G.calendar || {}, G.exByDate, today).size
+    } : null;
+    per[id].pending = c.filter(x => x.hash !== meta?.hash && x.info.from > today &&
+      !cal.activeServices(x.info.calendar, x.info.exByDate, today).size)
+      .map(x => periodoGtfs(x.info)).filter(Boolean).sort((a, b) => a.from.localeCompare(b.from));
     if (a && a < min) min = a;
     if (b && b > max) max = b;
   }
-  return { min: min < '99999999' ? min : null, max: max > '00000000' ? max : null, today: cal.romeYmd(), per };
+  return { min: min < '99999999' ? min : null, max: max > '00000000' ? max : null, today, per };
 }
 const busy = {};      // un solo caricamento alla volta per servizio (rivalutazione periodica, ricarica manuale)
 async function adopt(id, { force = false } = {}) {

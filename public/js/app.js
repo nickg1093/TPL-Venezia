@@ -56,6 +56,32 @@ const navStack = [];
 dateEl.value = localDate();
 // campo del giorno (modalità Programmato): selettore dell'app (scegli.js), il campo nascosto tiene il valore come prima
 const dateBtn = $('tl-date-btn');
+let dateNoteKey = '';
+function dateNote(state, per = null) {
+  const el = $('tl-date-note'); if (!el) return;
+  if (mode !== 'sched' || dateEl.value <= localDate()) {
+    dateNoteKey = ''; el.hidden = true; el.textContent = ''; dateBtn.removeAttribute('aria-describedby'); return;
+  }
+  const key = dateEl.value + '|' + [...active].sort().join(',');
+  if (state === 'loading' && key === dateNoteKey) return;
+  dateNoteKey = key;
+  let msg = 'Verifica degli orari…';
+  if (state === 'error') msg = 'Orari non verificabili al momento.';
+  if (state === 'result') {
+    const labels = { nav: 'navigazione', aut: 'autobus e tram' };
+    const ids = [...active], ok = ids.filter(i => per?.[i] === 'available');
+    const missing = ids.filter(i => per?.[i] === 'missing'), approx = ids.filter(i => per?.[i] === 'approx');
+    const unknown = ids.filter(i => !ok.includes(i) && !missing.includes(i) && !approx.includes(i));
+    msg = ok.length === ids.length ? 'Orari disponibili per la data scelta.' : [
+      ok.length ? 'Orari disponibili: ' + ok.map(i => labels[i]).join(', ') : '',
+      missing.length ? 'Orari non disponibili: ' + missing.map(i => labels[i]).join(', ') : '',
+      approx.length ? 'Orari indicativi: ' + approx.map(i => labels[i]).join(', ') : '',
+      unknown.length ? 'Orari non verificabili: ' + unknown.map(i => labels[i]).join(', ') : ''
+    ].filter(Boolean).join(' · ');
+  }
+  if (el.textContent !== msg) el.textContent = msg;
+  el.hidden = false; dateBtn.setAttribute('aria-describedby', el.id);
+}
 function syncDateBtn() { const l = Scegli.dayLabel(dateEl.value); dateBtn.querySelector('span').textContent = l; dateBtn.setAttribute('aria-label', 'Giorno: ' + l); }
 dateBtn.onclick = () => Scegli.giorno(dateBtn, { value: dateEl.value, min: dateEl.min || null, max: dateEl.max || null, onPick: v => { dateEl.value = v; dateEl.onchange(); } });
 range.value = nowSecs();
@@ -324,13 +350,16 @@ function schedWait(on) {
   el.hidden = !on;
 }
 async function load() {
-  const m = mode, key = keyOf();
+  const m = mode, key = keyOf(), selectedDay = dateEl.value;
+  dateNote('loading');
+  const noteCurrent = () => m === mode && key === keyOf() && selectedDay === dateEl.value;
   if (m !== 'sched') schedWait(false);
   if (m === 'live' && streamLive()) { vehicles = [...fleet.values()]; render(); return; }
   try {
     const d = await api(`/api/${m === 'sched' ? 'scheduled' : 'vehicles'}?src=${key}${schedQS()}`, { cache: m === 'sched' ? 'no-store' : 'no-cache' });
     if (m !== mode || key !== keyOf()) return;
     if (d.error && !d.vehicles) throw new Error(d.error);
+    if (m === 'sched' && noteCurrent()) dateNote('result', d.coverage?.date === selectedDay.replace(/-/g, '') ? d.coverage.per : null);
     if (m === 'live') { fleet.clear(); for (const v of d.vehicles || []) if (v && typeof v.id === 'string') fleet.set(v.id, v); }
     const waiting = m === 'sched' && /Carico gli orari|occupato/i.test(d.error || '');
     if (!waiting) { vehicles = d.vehicles || []; render(); }
@@ -338,12 +367,13 @@ async function load() {
     if (waiting) { if (!ritenta('sched', () => { if (mode === 'sched') load(); })) schedFail(); }   // orari di quella data in caricamento
     else if (m === 'sched') riuscito('sched');
   } catch (e) {
+    if (m === 'sched' && noteCurrent() && !e.loading && !e.busy) dateNote('error');
     if (m === 'sched' && (e.loading || e.busy)) { schedWait(!!e.loading); if (!ritenta('sched', () => { if (mode === 'sched') load(); })) schedFail(); return; }
     if (m === mode && !e.busy) { statusEl.className = 'err'; statusEl.textContent = 'Errore: ' + e.message; }
     if (!e.busy && !e.loading) staticiSenzaRete();
   }
 }
-function schedFail() { schedWait(false); if (mode === 'sched') { statusEl.className = 'err'; statusEl.textContent = 'Errore: ' + NON_ORA; } }
+function schedFail() { schedWait(false); if (mode === 'sched') { dateNote('error'); statusEl.className = 'err'; statusEl.textContent = 'Errore: ' + NON_ORA; } }
 // stato in alto a sinistra (numero di mezzi, ora dei dati, avvisi sul feed); d = risposta completa o stato inviato dal flusso
 let lastStatus = '', lastMeta = {};
 function showStatus(d, m = mode, force = false) {

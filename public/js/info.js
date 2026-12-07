@@ -32,8 +32,30 @@ function renderNews() {
   const box = $('ip-news-list'); if (!box || box.childElementCount) return;
   box.innerHTML = storico().map(g => `<h4>Versione ${esc(g.v.slice(1))}</h4><ul class="ip-news">${g.items.map(i => `<li><span class="nt">${esc(i.title)}</span><span>${i.html.replace(/<span class="tg-hint">[\s\S]*?<\/span>/g, '')}</span></li>`).join('')}</ul>`).join('');
 }
+// Le date sono giorni di servizio di Venezia, non istanti da convertire nel fuso del telefono.
+const fmtGtfsDay = s => /^\d{8}$/.test(s || '') ? s.slice(6, 8) + '/' + s.slice(4, 6) + '/' + s.slice(0, 4) : '';
+function gtfsPeriod(p) {
+  if (!p || !fmtGtfsDay(p.from) || !fmtGtfsDay(p.to)) return '';
+  return (p.basis === 'feed' ? 'Validità GTFS' : 'Copertura del calendario') + ': dal ' + fmtGtfsDay(p.from) + ' al ' + fmtGtfsDay(p.to);
+}
+let gtfsRequest = 0;
+async function renderGtfs() {
+  const token = ++gtfsRequest, ids = ['nav', 'aut'];
+  for (const id of ids) { const el = $('ip-gtfs-' + id); if (el) el.textContent = 'Caricamento…'; }
+  let data;
+  try { data = await api('/api/dates'); } catch { data = null; }
+  if (token !== gtfsRequest) return;
+  for (const id of ids) {
+    const el = $('ip-gtfs-' + id); if (!el) continue;
+    const r = data?.per?.[id], current = r?.inUse;
+    const lines = [current ? (gtfsPeriod(current.period) || 'Periodo non disponibile') + (current.approximate ? ' · orari indicativi' : ' · orari in uso') : 'Orari in uso non disponibili'];
+    const future = [...new Set((r?.pending || []).map(gtfsPeriod).filter(Boolean))];
+    for (const p of future) lines.push('Versione futura in archivio: ' + p);
+    el.replaceChildren(...lines.flatMap((line, i) => i ? [document.createElement('br'), document.createTextNode(line)] : [document.createTextNode(line)]));
+  }
+}
 export function open() {
-  before(); card.hidden = false; btn.setAttribute('aria-expanded', 'true'); renderWatches(); renderNews();
+  before(); card.hidden = false; btn.setAttribute('aria-expanded', 'true'); renderWatches(); renderNews(); renderGtfs();
   card.style.setProperty('--fp-h', card.querySelector('.fp-h').offsetHeight + 'px');   // l'indice resta agganciato sotto l'intestazione
   card.scrollTop = 0; card.focus({ preventScroll: true });
 }
