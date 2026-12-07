@@ -1,7 +1,7 @@
 {
  "formato": 1,
- "commit": "e7a5bfc92fa48b7c20a11369d955b35a56b7ddac",
- "creato": "2026-12-07T08:27:18.327Z",
+ "commit": "fd561021d8a54ec91f4539cc3ed64b02f0a93fbd",
+ "creato": "2026-12-07T11:52:08.896Z",
  "fissi": [
   "nav/38eed93361c1",
   "nav/c63c4b6a58c0",
@@ -17,8 +17,8 @@
   "aut/f72e67310aa5"
  ],
  "pedoni": {
-  "v": "457a7af4da8973ad",
-  "indice": "35a5d46f44ec350041cea4813ffc6725dd82e4991d53357da081cba3d4b04a21",
+  "v": "63ace16ffc94fe53",
+  "indice": "f59302aed53c7088dee52fc258ac9580d52677f49bdae31833dfcf948d4c176a",
   "lat": 0.01,
   "lon": 0.014
  }
