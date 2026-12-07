@@ -379,8 +379,8 @@ function refine(q, legs, egr, W) {
 // RICERCA
 // ---------------------------------------------------------------------------------------------------------------------
 // orario previsto dalla ricerca (s del giorno) al posto di quello programmato, se diverso di almeno 1 minuto (solo in tempo reale)
-const liveAt = (x, sched, s) => (x.expMs != null && Number.isFinite(s) && s < INF && Math.abs(s - sched) >= 60
-  ? { ...x, exp: hhmm(s), delay: Math.round((s - sched) / 60), expMs: x.expMs + (s - sched) * 1000 } : x);
+const liveAt = (x, sched, s) => (x.expMs != null && Number.isFinite(s) && s < INF && s !== sched
+  ? { ...x, estimated: true, exp: hhmm(s), delay: Math.round((s - sched) / 60), expMs: x.expMs + (s - sched) * 1000 } : x);
 const hhmm = s => { s = ((Math.round(s) % 86400) + 86400) % 86400; return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}`; };
 // candidati di partenza/arrivo: [[ "src:sid", metri in linea d'aria ]] -> Map(g -> secondi a piedi). In laguna: dal più vicino, lungo le calli.
 // Candidati [[ "src:sid", metri, 1 ]]: metri GIÀ lungo le strade (calcolati dal telefono sulla rete pedonale): usati così come sono.
@@ -462,7 +462,7 @@ function search({ da, a, secs = null, date = null, piediM = null, piediReale = f
   const DL = D == null ? null : D + 59;                        // «entro le 9:00» comprende le 9:00 e qualche secondo (orari al minuto)
   const T = live ? cal.romeParts(nowMs).secs : D != null ? D - C.BY_BACK_S : secs;
   const acc = walkTo(da, pr.wf, pr.piediMax), egr = walkTo(a, pr.wf, pr.piediMax);
-  const L = [{ off: 0, ymd }], lo = D != null ? D - C.HORIZON_S : Math.min(T, from ?? T), hi = D != null ? D : T + C.HORIZON_S;
+  const L = [{ off: 0, ymd }], lo = D != null ? D - C.HORIZON_S : Math.min(T, from ?? T), hi = D != null ? D : Math.max(T,from??T) + C.HORIZON_S;
   if (lo < 6 * 3600) L.push({ off: -86400, ymd: cal.addDays(ymd, -1) });
   if (hi >= 86400) L.push({ off: 86400, ymd: cal.addDays(ymd, 1) });
   for (const x of L) {
@@ -596,13 +596,15 @@ const timeKey = (secs, nowMs) => (secs == null ? 'now' + Math.floor(nowMs / C.CA
 // da / a: [[ "src:sid", metri ]]; secs/date: orario scelto (null = adesso, tempo reale); piediM: distanza in linea d'aria tra i due punti (facoltativa)
 // entro: secs è l'orario entro cui ARRIVARE (soluzioni che partono il più tardi possibile); prefs: filtri (vedi normPref)
 // Gs (facoltativo): orari da usare [aut, nav] per la data scelta (server.js -> live.dataFor); assente = quelli in uso adesso
-function plan({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, prefs = {}, Gs = null, feedsByDay }) {
+function plan({ da, a, secs = null, date = null, piediM = null, piediReale = false, entro = false, prefs = {}, Gs = null, feedsByDay, readyAt = null }) {
   if (!ctx) throw new Error('pianificatore non inizializzato');
   build(Gs || undefined, feedsByDay);
   const nowMs = Date.now(), pr = normPref(prefs);
-  const stick = secs == null ? stickOf(JSON.stringify([IX.key, da, a, piediM, piediReale, prefKey(pr)]), nowMs) : null;   // solo «adesso»
-  return cached(JSON.stringify(['p', IX.key, da, a, timeKey(secs, nowMs), date, piediM, piediReale, entro, prefKey(pr)]), nowMs, () => {
-    const r = search({ da, a, secs, date, piediM, piediReale, entro, pr, nowMs, feedsByDay });
+  const from=secs==null&&Number.isFinite(readyAt)?cal.romeParts(nowMs).secs+Math.max(0,Math.ceil((readyAt-nowMs)/1000)):null;
+  const stick = secs == null ? stickOf(JSON.stringify([IX.key, da, a, piediM, piediReale, prefKey(pr), readyAt]), nowMs) : null;   // solo «adesso»
+  return cached(JSON.stringify(['p', IX.key, da, a, timeKey(secs, nowMs), date, piediM, piediReale, entro, prefKey(pr), readyAt]), nowMs, () => {
+    const r = search({ da, a, secs, date, piediM, piediReale, entro, pr, nowMs, feedsByDay, from });
+    if(from!=null)r.opts=r.opts.filter(o=>o.leave>=from);
     return present({ ...r, nowMs, pr, stick });
   });
 }
@@ -657,14 +659,14 @@ function present({ opts, T, live, ymd, nowMs, walkOnly, noStops, D = null, pr = 
       if (l.t !== 'ride' && prevArr != null) walkSince += Math.round(l.s || 0);
       const prevLeg = legs[legs.length - 1];
       if ((l.t === 'walk' || l.t === 'egr') && prevLeg && prevLeg.tipo === 'piedi' && !prevLeg.estremo) {   // due tratti a piedi di fila: uno solo
-        const s = Math.round(l.s || 0); walkS += s; prevLeg.min = Math.max(1, Math.round((prevLeg.min * 60 + s) / 60));
+        const s = Math.round(l.s || 0); walkS += s; prevLeg.sec = (prevLeg.sec ?? prevLeg.min*60) + s; prevLeg.min = Math.max(1, Math.round(prevLeg.sec / 60));
         if (l.t === 'walk') prevLeg.a = stopInfo(l.to); else { delete prevLeg.a; prevLeg.estremo = 'arrivo'; }
         continue;
       }
       if (l.t === 'acc' || l.t === 'egr' || l.t === 'walk') {
         const s = Math.round(l.s || 0); walkS += s;
-        if (l.t === 'walk') legs.push({ tipo: 'piedi', min: Math.max(1, Math.round(s / 60)), da: stopInfo(l.from), a: stopInfo(l.to) });
-        else if (s >= 30) legs.push({ tipo: 'piedi', min: Math.max(1, Math.round(s / 60)), [l.t === 'acc' ? 'a' : 'da']: stopInfo(l.g), estremo: l.t === 'acc' ? 'partenza' : 'arrivo' });
+        if (l.t === 'walk') legs.push({ tipo: 'piedi', sec: s, min: Math.max(1, Math.round(s / 60)), da: stopInfo(l.from), a: stopInfo(l.to) });
+        else if (s > 0) legs.push({ tipo: 'piedi', sec: s, min: Math.max(1, Math.round(s / 60)), [l.t === 'acc' ? 'a' : 'da']: stopInfo(l.g), estremo: l.t === 'acc' ? 'partenza' : 'arrivo' });
         continue;
       }
       const P = l.P, st = P.st[l.j], G = P.G, i = P.i, tid = G.tripIds[P.n[l.j]], trip = G.trips[tid], r = G.routes[trip.route] || {};
@@ -684,8 +686,8 @@ function present({ opts, T, live, ymd, nowMs, walkOnly, noStops, D = null, pr = 
         : { sched: hhmm(sched), exp: hhmm(sched), delay: null, live: false, expMs: live ? nowMs + (sched - T) * 1000 : null, cancel: x?.cancel || null };
       // (v33.1) senza la riga del pannello fermata valgono i tempi usati dalla ricerca (ritardi e anticipi del feed), non l'orario programmato
       const dep = r0?.live ? at(r0, sched0) : liveAt(at(r0, sched0), sched0, l.dep), arr = r1?.live ? at(r1, sched1) : liveAt(at(r1, sched1), sched1, l.arr);
-      const depS = dep.live && dep.expMs ? T + (dep.expMs - nowMs) / 1000 : sched0 + (dep.delay || 0) * 60;
-      const arrS = arr.live && arr.expMs ? T + (arr.expMs - nowMs) / 1000 : sched1 + (arr.delay || 0) * 60;
+      const depS = (dep.live || dep.estimated) && dep.expMs ? T + (dep.expMs - nowMs) / 1000 : sched0 + (dep.delay || 0) * 60;
+      const arrS = (arr.live || arr.estimated) && arr.expMs ? T + (arr.expMs - nowMs) / 1000 : sched1 + (arr.delay || 0) * 60;
       let cambioMin = null, aRischio = false, persa = false;
       if (prevArr != null) {                                  // margine del cambio: partenza di questa corsa − (arrivo della precedente + strada a piedi)
         const slack = depS - (prevArr + walkSince) - (pr.extra || 0);
@@ -702,7 +704,7 @@ function present({ opts, T, live, ymd, nowMs, walkOnly, noStops, D = null, pr = 
       } catch { /* senza tracciato: si disegnano le fermate */ }
       const stopsOn = []; for (let p = l.p0; p <= l.p1; p++) { const x = stopInfo(P.stops[p]); stopsOn.push([x.lat, x.lon, x.name]); }
       legs.push({ tipo: 'mezzo', src: i, route: P.rk, mode: P.mode, tripId: tid, line: r.name || trip.route, color: r.color || null, headsign: trip.headsign || G.stops[st.s[st.s.length - 1]] || null,
-        da: { ...stopInfo(g0), ...dep, giorno: civilDay(sched0) }, a: { ...stopInfo(g1), ...arr, giorno: civilDay(sched1) },
+        da: { ...stopInfo(g0), ...dep, ...(ctx.sourceAt?{sourceAt:ctx.sourceAt(i,tid)}:{}), schedMs: live ? Math.round(nowMs+(sched0-T)*1000) : null, giorno: civilDay(sched0) }, a: { ...stopInfo(g1), ...arr, ...(ctx.sourceAt?{sourceAt:ctx.sourceAt(i,tid)}:{}), schedMs: live ? Math.round(nowMs+(sched1-T)*1000) : null, giorno: civilDay(sched1) },
         giornoServizio: l.L.ymd, fermate: l.p1 - l.p0, pos: [l.p0, l.p1], veh: r0?.veh || null, vehicle: r0?.vehicle || null,
         trk: r0 ? (r0.trk ?? (r0.veh ? 3 : r0.live ? 2 : 0)) : 0, shape, stops: stopsOn, ...(cambioMin != null ? { cambioMin, aRischio, ...(persa ? { persa } : {}) } : {}) });
     }
@@ -710,9 +712,9 @@ function present({ opts, T, live, ymd, nowMs, walkOnly, noStops, D = null, pr = 
     const iF = o.legs.findIndex(l => l.t === 'ride'), iL = o.legs.length - 1 - [...o.legs].reverse().findIndex(l => l.t === 'ride');
     const accS = o.legs.slice(0, iF).reduce((x, l) => x + (l.s || 0), 0), egrS = o.legs.slice(iL + 1).reduce((x, l) => x + (l.s || 0), 0);
     // orari al minuto come nelle tratte (stesso arrotondamento del pannello fermata): partenza e arrivo coerenti con quel che si legge sotto
-    const leaveS = minute(times[0]?.[0] ?? T) - accS, arriveS = minute(times.at(-1)?.[1] ?? T) + egrS;
+    const leaveS = (times[0]?.[0] ?? T) - accS, arriveS = (times.at(-1)?.[1] ?? T) + egrS;
     return { parti: hhmm(leaveS), arrivi: hhmm(arriveS), giornoPartenza: civilDay(leaveS), giornoArrivo: civilDay(arriveS),
-      partiMs: live ? Math.round(nowMs + (leaveS - T) * 1000) : null, minuti: Math.max(1, Math.round((arriveS - leaveS) / 60)),
+      partiMs: live ? Math.round(nowMs + (leaveS - T) * 1000) : null, arriviMs: live ? Math.round(nowMs + (arriveS - T)*1000) : null, minuti: Math.max(1, Math.round((arriveS - leaveS) / 60)),
       cambi: Math.max(0, rides.length - 1), piedi: Math.round(walkS / 60), rischio: risk, aRischio: nRisk, famiglia: o.fam, rotte: rides.map(l => l.P.rk), tratte: legs,
       ...(D != null ? { margine: Math.max(0, Math.floor((D - arriveS) / 60)), limite: D - arriveS < C.LIMITE_S || nRisk > 0 } : {}),
       _arr: arriveS, _leave: leaveS, _persa: persaAny, _score: cost(D, arriveS, leaveS, Math.max(0, rides.length - 1), walkS, pr.W, nPen, brevi(times))

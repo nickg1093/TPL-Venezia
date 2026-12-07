@@ -230,7 +230,7 @@ async function refresh(id) {
       // quando il feed ha cambiato per l'ultima volta i ritardi di questa corsa: ne misura l'"età" (peso nelle stime)
       // ACTV pubblica una previsione PER MEZZO: due mezzi sulla stessa corsa = due previsioni. Si sceglie dopo (chooseTU), quando si sa
       // quale mezzo fa davvero la corsa: la previsione di un altro mezzo (es. fermo al capolinea) non deve finire sulla corsa giusta.
-      (tuCand.get(tid) || tuCand.set(tid, []).get(tid)).push({ veh: tvk, explicit, entry: { delays,
+      (tuCand.get(tid) || tuCand.set(tid, []).get(tid)).push({ veh: tvk, explicit, entry: { delays, sourceAt: Number(tu.timestamp || U.headerTs || 0)*1000 || null,
         serviceDate: cal.isYmd(tu.trip.startDate) ? tu.trip.startDate : null,
         cancelled: tu.trip.scheduleRelationship === 3, skipped, firstJ } });
     }
@@ -259,7 +259,7 @@ async function refresh(id) {
         stillS: motion.stillFor(s8.track, key), vInst: motion.instSpeed(s8.track, key), key, ts, noTs: !own, old: now - ts > OLD_FLAG_MS, bearing: v.position.bearing ?? null,
         frozen: frozenAt(G, v.position.latitude, v.position.longitude, motion.sameFor(s8.track, key)),
         status: v.currentStatus ?? null, seq: v.currentStopSequence ?? null,
-        line: r.name || routeKey || '?', color: r.color || null, tripId,
+        line: r.name || routeKey || '?', color: r.color || null, tripId, serviceDate: cal.isYmd(v.trip?.startDate) ? v.trip.startDate : null,
         routeId: routeKey && has(G.routes, routeKey) ? `${id}:${routeKey}` : null, headsign: trip.headsign || null };
     });
     for (const [k, p] of s8.track) if (now - p.arr > 600000) { s8.track.delete(k); s8.snap.delete(k); }   // mezzi non più visti
@@ -412,7 +412,7 @@ function dedupePassages(i, now) {
       delete s8.live[tid]; s8.hist.delete(tid); stat.doppioni++;
       const y = hit.y, Y = G.stopTimes.get(y.tid), dY = Math.round((pX - y.schedMs) / 1000);
       if (Y && !busy.has(y.tid) && !s8.live[y.tid] && Math.abs(dY) > 60) {
-        s8.live[y.tid] = { delays: Array.from({ length: Y.s.length }, (_, j) => (j >= y.k ? dY : null)), cancelled: false, skipped: new Set(), firstJ: y.k, changedAt: lv.changedAt, veh: null, derived: tid };
+        s8.live[y.tid] = { delays: Array.from({ length: Y.s.length }, (_, j) => (j >= y.k ? dY : null)), cancelled: false, skipped: new Set(), firstJ: y.k, changedAt: lv.changedAt, sourceAt: lv.sourceAt, veh: null, derived: tid };
         stat.presiDallaCorsaDopo++;
       }
       continue;
@@ -583,6 +583,7 @@ function tripDetail(i, tid, live, vehKey = null, G = D[i], when = null) {
       lat: G.stopLoc[sid]?.[0] ?? null, lon: G.stopLoc[sid]?.[1] ?? null,
       sched: hhmm(ts), exp: dlS != null ? hhmm(ts + Math.round(dlS / 60) * 60) : null, delay: dlS != null ? Math.round(dlS / 60) : null,   // stessa regola del pannello fermata
       expMs: future ? Math.round(ss.etaMs[k]) : null,
+      actualMs: k<cur && ss.dep?.[k] ? ss.dep[k] : null,
       inMin: future ? Math.round((ss.etaMs[k] - nowMs) / 60000) : Math.round((ts - tNow) / 60),
       state: k < cur ? 'passed' : (k === atStop ? 'at' : k === cur ? 'next' : 'upcoming'),
       phase: k === cur ? ss.phase : null, skipped: !!lv?.skipped.has(k)
@@ -604,7 +605,7 @@ function tripDetail(i, tid, live, vehKey = null, G = D[i], when = null) {
   const dn = live && cur < n ? ss.delayS : null;
   return {
     reassigned: live && veh?.reassigned ? veh.reassigned : null,
-    live, detected: !live || !!(sel || lv), progress, atStop, phase: ss.phase, vehKey: ss.vehKey ?? null, others, speedKmh: ss.speed != null ? Math.round(ss.speed * 3.6) : null, cancelled: !!lv?.cancelled, note: noteOf(G, when?.date),
+    live, serviceDate: live ? lv?.serviceDate || veh?.serviceDate || cal.addDays(cal.romeYmd(nowMs), ss.dayOff ? -1 : 0) : when?.date || null, sourceAt: live ? Math.max(lv?.sourceAt || 0, veh && !veh.old && !veh.sim ? veh.ts || 0 : 0) || null : null, detected: !live || !!(sel || lv), progress, atStop, phase: ss.phase, vehKey: ss.vehKey ?? null, others, speedKmh: ss.speed != null ? Math.round(ss.speed * 3.6) : null, cancelled: !!lv?.cancelled, note: noteOf(G, when?.date),
     // corsa conclusa (capolinea raggiunto) e stima non confermata (tracker.js: da quanti minuti mancano prove e perché)
     ended: live && !!ss.ended, stale: live && ss.stale && cur < n ? { why: ss.stale.why, min: Math.max(0, Math.floor((nowMs - ss.stale.since) / 60000)) } : null,
     // stato della corsa in testa al pannello: lo stesso delle righe (prima fermata non ancora servita con un ritardo); senza = «Da orario»

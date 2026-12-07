@@ -226,8 +226,7 @@ const saveOpz = () => { try { localStorage.setItem(KEY_OPZ, JSON.stringify(S.opz
 const opzCount = () => Object.keys(OPZ0).filter(k => String(S.opz[k]) !== String(OPZ0[k])).length;
 const MEZZI = [['nav', 'ship', 'Navigazione'], ['aut', 'bus', 'Automobilistico']];
 const mezziTxt = () => (S.opz.mezzi.length < 2 ? 'solo ' + (S.opz.mezzi[0] === 'nav' ? 'navigazione' : 'automobilistico') : '');
-function opzQs() {
-  const o = S.opz; let q = '';
+function opzQs(o = S.opz) { let q = '';
   if (o.mezzi.length < 2) q += '&mezzi=' + o.mezzi.join(',');
   if (o.pref !== 'equilibrata') q += '&pref=' + o.pref;
   if (o.passo === 'calma') q += '&passo=lento&margine=largo';
@@ -259,8 +258,10 @@ export function init(ctx) {
 }
 export const isPicking = () => !!S.picking;
 // livelli interni del pianificatore per il tasto «indietro» (nav.js): ricerca di un punto, opzioni, dettaglio di una soluzione
-export const depth = () => (vgShown() ? 0 : (S.edit ? 1 : 0) + (S.draft ? 1 : 0) + (S.draftF ? 1 : 0) + (S.showOpz ? 1 : 0) + (formShown() && S.from && S.to ? 1 : 0) + (S.det ? 1 : 0));
+export const depth = () => (vgRequest || S.recalc ? 1 : vgShown() ? 0 : (S.edit ? 1 : 0) + (S.draft ? 1 : 0) + (S.draftF ? 1 : 0) + (S.showOpz ? 1 : 0) + (formShown() && S.from && S.to ? 1 : 0) + (S.det ? 1 : 0));
 export function back() {
+  if (vgRequest) { cancelVgRequest(); return true; }
+  if (S.recalc && !vgShown() && !S.det && !S.edit && !S.showOpz) { returnToVg(); return true; }
   if (vgShown()) return false;                                     // schermata «In viaggio»: «indietro» chiude il pannello (il viaggio continua)
   if (S.draftF) { S.draftF = null; S.q = ''; render(); return true; }   // scelta di un punto della bozza -> scheda di modifica
   if (S.draft) { S.draft = null; render(); return true; }               // scheda di modifica -> elenchi (nulla salvato)
@@ -310,6 +311,7 @@ export function toggleSaved() { if (!canSave()) return undefined; const r = Fav.
 export function show(opts = {}) {
   // viaggio in corso: il pianificatore si apre sulla schermata «In viaggio» (non quando si chiede un percorso preciso, es. «Percorso da qui»)
   S.vg = !!Viaggio.active() && (opts.viaggio || !(opts.from || opts.to));
+  if (S.vg) S.recalc=null;
   if (vgShown()) { S.edit = null; S.showOpz = false; vgTop = true; render(); draw(); return; }
   // riaperto dopo più di 30 minuti (o alla prima apertura): pulito, da «la mia posizione», «Adesso». Entro 30 minuti resta com'era.
   if (!opts.from && !opts.to && Date.now() - (S.usedAt || 0) > STALE_MS) {
@@ -338,7 +340,7 @@ export function show(opts = {}) {
   render();
   if (S.from && S.to && !S.res) run(); else draw();
 }
-export function clear() { if (S.from || S.to) S.usedAt = Date.now(); viewKey = solKey = ''; lastPts = []; clearInterval(timer); timer = null; clearTimeout(retry); S.picking = null; X.layer.clearLayers(); X.setPick(false); }
+export function clear() { if(vgRequest){vgRequest.controller.abort();vgRequest=null;} if(S.recalc){++token;S.recalc=null;} if (S.from || S.to) S.usedAt = Date.now(); viewKey = solKey = ''; lastPts = []; clearInterval(timer); timer = null; clearTimeout(retry); S.picking = null; X.layer.clearLayers(); X.setPick(false); }
 export function refresh() { if (S.res && S.when === 'now' && !S.edit) run(true); }
 // posizione arrivata (dopo la richiesta da «La mia posizione»)
 export function onPosition(ll) {
@@ -375,6 +377,7 @@ function baseQs(over = null) {
     qs += `&secs=${h * 3600 + m * 60}&date=${clampDate(S.date).replace(/-/g, '')}`;
     if (S.when === 'by') qs += '&arrivo=1';
   }
+  if(!over&&S.when==='now'&&S.recalc?.earliest)qs+='&nonPrima='+Math.round(S.recalc.earliest);
   return qs + opzQs();
 }
 async function run(quiet) {
@@ -391,9 +394,10 @@ async function run(quiet) {
     const r = await api(qs);
     if (my !== token) return;
     if (r.error) throw new Error(r.error);
+    if(S.recalc?.earliest) r.soluzioni=r.soluzioni.filter(o=>{const ms=o.partiMs??Viaggio.romeMs(ymdOf(o.giornoPartenza)||today(),o.parti);return ms>=S.recalc.earliest;});
     S.res = r; S.loading = false; S.wait = null; riuscito('plan'); S.usedAt = Date.now();
     if (!quiet) addRecent();
-    if (r.soluzioni.length) loadSim(r.soluzioni[0]);
+    if (r.soluzioni.length && !S.recalc?.earliest) loadSim(r.soluzioni[0]);
     if (S.sel >= r.soluzioni.length) { S.sel = -1; S.det = null; }
     else if (S.sel >= 0) { const f = S.det?.famiglia, k = r.soluzioni.findIndex(o => o.famiglia === f); if (k >= 0) { S.sel = k; S.det = r.soluzioni[k]; } }   // stesso percorso, orari aggiornati
     if (S.want) {                                                    // proposta da riaprire: tra le soluzioni, poi tra gli altri orari dello stesso percorso
@@ -466,7 +470,7 @@ function renderVg() {
   X.pbadge.innerHTML = `<span class="pp-hic">${icon('route')}</span>`; X.pname.innerHTML = '<span>In viaggio</span>'; X.psub.textContent = ''; X.pstatus.textContent = '';
   X.plist.innerHTML = `<div class="pp-dhead"><button type="button" class="linkback vg-plan">${icon('back', 'sm')}<span>Pianifica un altro percorso</span></button>`
     + `<button type="button" class="ibtn sm pp-tall" aria-pressed="${S.tall}" aria-label="${S.tall ? 'Abbassa il pannello e mostra di più la mappa' : 'Alza il pannello per leggere tutte le tappe'}" title="${S.tall ? 'Più mappa' : 'Più tappe'}">${icon(S.tall ? 'down' : 'up', 'sm')}</button></div>`
-    + vgAltHtml() + vgAvHtml(true) + Viaggio.viewHtml() + vgAvHtml();
+    + vgRequestHtml() + vgAltHtml() + vgAvHtml(true) + Viaggio.viewHtml() + vgAvHtml();
   if (vgTop) { vgTop = false; X.plist.scrollTop = 0; }
 }
 function leaveVg(other = false) {
@@ -482,7 +486,7 @@ function onVg(j) {
   if (j) checkVgAlt(j); else vgAlt = null;
   if (!X?.isOpen()) return;
   if (S.vg && !j) { if (!vgStarting) leaveVg(); return; }                                   // viaggio terminato
-  if (vgShown()) { if (changed || !Viaggio.updateView(X.plist)) { const keep = !vgTop && !changed, y = X.plist.scrollTop; renderVg(); if (keep) X.plist.scrollTop = y; else X.plist.scrollTop = 0; } return; }
+  if (vgShown()) { if (changed || !Viaggio.updateView(X.plist)) { const keep = !vgTop && !changed, y = X.plist.scrollTop, focus=document.activeElement, key=focus?.dataset?.vgChoice, idx=focus?.dataset?.idx, cl=focus?.className; renderVg(); if (keep) X.plist.scrollTop = y; else X.plist.scrollTop = 0; if(key)X.plist.querySelector(`[data-vg-choice="${key}"][data-idx="${idx}"]`)?.focus({preventScroll:true}); else if(typeof cl==='string'&&cl.includes('vg-request'))X.plist.querySelector('.vg-request button')?.focus({preventScroll:true}); } return; }
   if (changed && S.edit && !S.q) renderSuggest();                          // riga «Viaggio in corso» nei suggerimenti
 }
 function fieldHtml(f) {
@@ -613,6 +617,7 @@ const walkChip = m => `<span class="pp-w" title="A piedi ${m} min">${icon('walk'
 function legStatus(s, live) {
   if (!live) return { time: `<strong>${esc(s.sched)}</strong>`, txt: '', cls: '' };
   if (s.cancel) return { time: `<strong class="late">${esc(s.sched)}</strong>`, txt: s.cancel === 'trip' ? 'Corsa soppressa' : 'Fermata saltata', cls: 'late' };
+  if (s.estimated && !s.live) return {time:`<strong>${esc(s.exp || s.sched)}</strong>`,txt:'Stima del percorso',cls:''};
   if (!s.live) return { time: `<strong>${esc(s.sched)}</strong>`, txt: 'Da orario', cls: '' };
   const di = delayInfo(s.delay);
   return { time: (Math.abs(s.delay) >= 1 ? `<span class="sched-crossed">${esc(s.sched)}</span>` : '') + `<strong class="${di.cls}">${esc(s.exp)}</strong>`, txt: di.txt, cls: di.cls };
@@ -642,13 +647,14 @@ const limitTxt = o => (o.margine == null || !S.res?.entro ? '' : o.limite
 const limitLine = o => (o.margine == null || !S.res?.entro ? '' : o.limite ? `<span class="pp-limit">${esc(limitTxt(o))}</span>` : `<span class="pp-ok muted">${esc(limitTxt(o))}</span>`);
 // ALTRI ORARI dello stesso percorso come pulsanti sotto la scheda (non dentro: si toccano uno per uno)
 function poiRow(o, k) {
-  if (!o.poi?.length) return '';
+  if (S.recalc?.earliest || !o.poi?.length) return '';
   return `<div class="pp-poi" role="group" aria-label="${S.res?.entro ? 'Stesso percorso, partenze prima' : 'Stesso percorso, partenze dopo'}"><span class="muted">${S.res?.entro ? 'Anche prima, alle' : 'Anche alle'}</span>`
     + o.poi.map(x => `<button type="button" class="pp-pchip" data-k="${k}" data-poi="${esc(x.parti)}" aria-label="Partenza alle ${esc(x.parti)}, arrivo alle ${esc(x.arrivi)}"><b>${esc(x.parti)}</b><small>${esc(x.arrivi)}</small></button>`).join('') + '</div>';
 }
 // SIMILI ALLA CONSIGLIATA: stesse ore circa, con un'altra linea (riepilogo subito nell'elenco, una riga ciascuna)
 const hmMin = hm => { const [h, m] = String(hm).split(':').map(Number); return h * 60 + m; };
 function simHtml(r) {
+  if(S.recalc?.earliest)return '';
   const top = r.soluzioni[0]; if (!top || !S.sim || S.sim.key !== simKey(top)) return '';
   if (S.sim.loading) return `<p class="pp-simload muted"><span class="spin sm" aria-hidden="true"></span>Cerco soluzioni simili con altre linee…</p>`;
   const d = S.sim.data; if (!d) return '';
@@ -681,6 +687,7 @@ function moreHtml(r) {
   return `<h3 class="pp-ah">${r.entro ? 'Arrivano prima' : 'Più tardi'}</h3>` + S.more.list.map((o, k) => `<div class="pp-card">${optCard(o, `data-mk="${k}"`, false, false, true)}</div>`).join('');
 }
 async function loadMore() {
+  if(S.recalc?.earliest)return;
   const r = S.res; if (!r?.soluzioni?.length || S.more?.loading) return;
   const all = [...r.soluzioni, ...(S.more?.list || [])], date = S.when === 'now' ? today() : clampDate(S.date);
   let secs;
@@ -712,7 +719,7 @@ function snapOf(o) {
     if (diff < -8 * 3600e3) date = Viaggio.romeYmd(dep + 864e5);
     else if (S.res?.entro && diff > 8 * 3600e3) date = Viaggio.romeYmd(dep - 864e5);
   }
-  const sn = Viaggio.snapshot(o, { date, from: epKeep(S.from), to: epKeep(S.to), nameOf: id => X.stopLabel(id) });
+  const sn = Viaggio.snapshot(o, { date, from: epKeep(S.from), to: S.to?.kind==='me' ? {...S.to} : epKeep(S.to), nameOf: id => X.stopLabel(id), updatedAt: S.res?.aggiornato, options: {...S.opz, mezzi:[...S.opz.mezzi]} });
   snapMemo.set(o, sn); return sn;
 }
 const solLines = o => o.tratte.filter(t => t.tipo === 'mezzo').map(t => ({ s: t.src, n: t.line }));
@@ -762,7 +769,7 @@ function actsHtml(o, sn) {
   if (cur) h += `<button type="button" class="btn primary pp-go" data-golive>${icon('live', 'sm')}<span>Torna al viaggio in corso</span></button>`;
   else if (go) {
     h += `<button type="button" class="btn primary pp-go">${icon('play', 'sm')}<span>Inizia il viaggio</span></button>`
-      + `<small class="pp-gonote">Ti avviso quando ${Viaggio.momenti(sn)}${Notify.needsInstall() ? '. Su iPhone le notifiche richiedono l\'app installata sulla schermata Home: senza, le indicazioni restano nell\'app aperta' : ', anche con l\'app chiusa'}.</small>`;
+      + `<small class="pp-gonote">Indicazioni nell’app quando ${Viaggio.momenti(sn)}${Notify.needsInstall() ? '. Su iPhone le notifiche richiedono l\'app installata sulla schermata Home: senza, le indicazioni restano nell\'app aperta' : '. Gli avvisi a schermo spento richiedono notifiche Web Push attive'}.</small>`;
   }
   h += '<div class="pp-acts2">'
     + (future && !cur ? `<button type="button" class="pp-act pp-svtrip" aria-pressed="${sv}">${icon('bookmark', 'sm')}<span>${sv ? 'Salvato' : 'Salva viaggio'}</span></button>` : '')
@@ -800,13 +807,13 @@ function renderBody() {
   if (S.loading && !r) {                                          // attesa sempre visibile, con il motivo se è lunga
     const day = Scegli.dayLabel(S.when === 'now' ? today() : S.date), title = S.wait === 'orari' ? `Carico gli orari di ${day === 'Oggi' || day === 'Domani' ? day.toLowerCase() : day}…` : 'Cerco le soluzioni…';
     const why = S.wait === 'orari' ? 'Le soluzioni compaiono appena gli orari sono pronti: la prima volta può volerci fino a un minuto.' : S.wait === 'occupato' ? 'Server occupato: riprovo tra pochi secondi.' : '';
-    X.plist.innerHTML = `<div class="pp-wait${S.wait === 'orari' ? ' big' : ''}" role="status" aria-live="polite"><span class="spin" aria-hidden="true"></span><span><b>${esc(title)}</b>${why ? `<small>${why}</small>` : ''}</span></div>`; return;
+    X.plist.innerHTML = `<div class="pp-wait${S.wait === 'orari' ? ' big' : ''}" role="status" aria-live="polite"><span class="spin" aria-hidden="true"></span><span><b>${esc(title)}</b>${why ? `<small>${why}</small>` : ''}</span></div>${S.recalc?'<button type="button" class="btn vg-return">Torna al viaggio</button>':''}`; return;
   }
-  if (S.err) { X.plist.innerHTML = `<p class="late pad">${esc(S.err)}</p>`; return; }
+  if (S.err) { X.plist.innerHTML = `<p class="late pad">${esc(S.err)}</p>${S.recalc?'<button type="button" class="btn vg-return">Torna al viaggio</button>':''}`; return; }
   if (!r) { X.plist.innerHTML = ''; return; }
-  if (S.det) return renderDetail(S.det, live);
+  if (S.det) {renderDetail(S.det,live);if(S.recalc)X.plist.insertAdjacentHTML('afterbegin','<button type="button" class="btn vg-return">Torna al viaggio</button>');return;}
   const nf = opzCount();
-  const head = noticeHtml() + strikeOf(r.soluzioni) + `<p class="pp-meta muted">${live ? `In tempo reale · aggiornato alle ${new Date(r.aggiornato).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' })}` : r.entro ? `Orari programmati · arrivo entro le ${esc(r.entro)}` : `Orari programmati · partenza dalle ${esc(r.ora)}`}`
+  const head = (S.recalc?`<p class="pp-notice">Origine: ${esc(S.from.label)}${S.recalc.earliest?' · scendi prima a questa fermata, dalle '+new Date(S.recalc.earliest).toLocaleTimeString('it-IT',{timeZone:'Europe/Rome',hour:'2-digit',minute:'2-digit'}):''}</p><button type="button" class="btn vg-return">Torna al viaggio</button>`:'')+noticeHtml() + strikeOf(r.soluzioni) + `<p class="pp-meta muted">${live ? `In tempo reale · aggiornato alle ${new Date(r.aggiornato).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' })}` : r.entro ? `Orari programmati · arrivo entro le ${esc(r.entro)}` : `Orari programmati · partenza dalle ${esc(r.ora)}`}`
     + (mezziTxt() ? ` · ${mezziTxt()}` : '') + (nf ? ` · <button type="button" class="nlink pp-opzlink">${nf} ${nf > 1 ? 'opzioni attive' : 'opzione attiva'}</button>` : '') + '</p>';
   // «tutto a piedi» in cima all'elenco: se nessun mezzo conviene, se dura poco più del mezzo più rapido (5 minuti) o se FA ARRIVARE PRIMA di
   // qualsiasi mezzo (con «arrivo entro»: fa partire più tardi), anche quando il mezzo dura meno ma parte tra un po'
@@ -829,7 +836,7 @@ function renderBody() {
   const [top, ...rest] = r.soluzioni, card = (o, k) => `<div class="pp-card">${optCard(o, `data-k="${k}"`, live, false, true)}${poiRow(o, k)}</div>`;
   X.plist.innerHTML = head + walkOnly + `<div class="pp-list"><div class="pp-top">${card(top, 0)}</div>${simHtml(r)}`
     + (rest.length ? `<h3 class="pp-ah">Altre soluzioni</h3>${rest.map((o, k) => card(o, k + 1)).join('')}` : '') + moreHtml(r) + '</div>'
-    + `<button type="button" class="pp-later"${S.more?.loading ? ' disabled aria-busy="true"' : ''}>${S.more?.loading ? '<span class="spin sm" aria-hidden="true"></span>' : icon('clock', 'sm')}<span>${r.entro ? 'Mostra soluzioni che arrivano prima' : 'Mostra soluzioni più tardi'}</span></button>`
+     + (S.recalc?.earliest?'':`<button type="button" class="pp-later"${S.more?.loading ? ' disabled aria-busy="true"' : ''}>${S.more?.loading ? '<span class="spin sm" aria-hidden="true"></span>' : icon('clock', 'sm')}<span>${r.entro ? 'Mostra soluzioni che arrivano prima' : 'Mostra soluzioni più tardi'}</span></button>`)
     + `<p class="pp-note muted">Ordinate per «${esc(PREF_TXT[S.opz.pref] || 'Arrivare prima')}». Fanno fede gli orari ACTV.</p>`;
   fillAcqua(r.soluzioni);
 }
@@ -876,7 +883,7 @@ function renderDetail(o, live) {
     + strikeOf([o]) + sospHtml(o) + actsHtml(o, snapOf(o)) + detAvHtml(o) + tideHtml(o, snapOf(o))
     + `<ol class="pp-steps"><li class="pp-step start"><span class="pp-sic">${S.from.kind === 'me' ? icon('locate') : icon('pin')}</span><div><b>Partenza alle ${esc(o.parti)}</b><small>${esc(epName(S.from))}</small></div></li>${steps.join('')}</ol>`
     + '<section class="pp-alts" aria-live="polite"></section>';
-  renderAlts(); loadAlts(o); fillAcqua([o]);
+  if(!S.recalc?.earliest){renderAlts();loadAlts(o);} fillAcqua([o]);
 }
 // dettaglio: fermate sospese in evidenza, poi gli avvisi; con avvisi o marea alta la nota che orari e passaggi possono non bastare
 function detAvHtml(o) {
@@ -897,7 +904,8 @@ function sospHtml(o) {
 function vgAvHtml(soloSospese = false) {
   const s = Viaggio.active(); if (!s) return '';
   const R = s.legs.filter(l => l.t === 'r'), stops = R.flatMap(l => [{ id: l.da.id, name: l.da.name }, { id: l.a.id, name: l.a.name }]);
-  const av = Avvisi.forJourney({ lines: R.map(l => ({ s: l.src, n: l.line })), stops: stops.map(x => x.id), fromMs: s.leaveMs, toMs: s.arriveMs }); if (!av.length) return '';
+  const p=Viaggio.prediction(s);
+  const av = Avvisi.forJourney({ lines: R.map(l => ({ s: l.src, n: l.line })), stops: stops.map(x => x.id), fromMs: p.leave, toMs: p.arrive }); if (!av.length) return '';
   const sosp = Avvisi.fermateSospese(av, stops), only = new Set(R.map(l => Avvisi.keyOf(l.src, l.line)));
   if (soloSospese) return sosp.map(f => `<p class="pp-sosp vg-sosp" role="note">${icon('warn', 'sm')}<span>${esc(Avvisi.sospesaTxt(f))}</span></p>`).join('');   // in cima, sopra l'indicazione
   return `<div class="pp-avs vg-avs">`
@@ -1001,6 +1009,7 @@ async function startVg(o) {
   const permP = Notify.askPermission();                             // dentro il tocco: Safari chiede il permesso solo durante un gesto
   Viaggio.preLock();
   const sn = snapOf(o); if (!sn) return;
+  S.recalc=null;
   vgStarting = true; vgSol = o; S.vg = true; S.tall = false; vgTop = true;
   try {
     await permP;
@@ -1014,11 +1023,12 @@ async function startVg(o) {
 // «Ricalcola da qui»: dalla posizione (se c'è) o dalla fermata dove ti trovi secondo il viaggio, fino all'arrivo, con «Adesso». Il viaggio resta attivo.
 // punto da cui ripartire: la posizione (se c'è), altrimenti la fermata dove ti trovi secondo il viaggio, altrimenti la partenza
 function vgFrom(j) {
-  if (X.me()) return meEp(X.me());
-  const fx = Viaggio.lastFix(); if (fx) return meEp(fx);           // v34: la posizione del viaggio (es. ancora al pontile dopo aver perso il mezzo)
-  const ph = Viaggio.phase(j), R = j.legs.filter(l => l.t === 'r');
-  const st = ph.kind === 'cambio' ? R[ph.idx - 1]?.a : ph.kind === 'bordo' || ph.kind === 'scendi' ? R[ph.idx]?.a : null, s0 = st && X.stopById.get(st.id);
-  return s0 ? stopEp(s0[0], s0[1], s0[4]) : j.from && j.from.kind !== 'me' ? { ...j.from } : null;
+  // Nessuna origine dedotta dagli orari: solo una posizione consentita o una fermata esplicitamente confermata.
+  if (!Viaggio.gpsWanted()) return null;
+  const ph=Viaggio.phase(j), r=j.legs.filter(l=>l.t==='r')[ph.idx];
+  if(r?.choice==='boarded'||r?.choice==='still'||['bordo','scendi'].includes(ph.kind)&&!r?.choice)return null;
+  const f=Viaggio.bestFix([X.meFix?.(),Viaggio.lastFix()]);
+  return f?meEp(f):null;
 }
 // ALTERNATIVA PIÙ VELOCE durante il viaggio (v33.2): si cerca SOLO se c'è un problema vero (corsa soppressa, cambio perso, arrivo in ritardo di
 // 8 minuti o più), con l'app davanti, al massimo una volta ogni 3 minuti per viaggio (una sola richiesta al server). Si propone con un riquadro
@@ -1029,11 +1039,12 @@ async function checkVgAlt(j) {
   if (!j || document.hidden || vgAltBusy) return;
   if (vgAlt && (vgAlt.id !== j.viaggio || Date.now() - vgAlt.at > 10 * 60e3)) vgAlt = null;
   const need = Viaggio.altNeed(j); if (!need) { if (vgAlt) { vgAlt = null; if (vgShown()) renderVg(); } return; }
-  if (Date.now() - vgAltAt < ALT_EVERY || !j.to || j.to.kind === 'me') return;
+  if (vgRequest || S.recalc || Date.now() - vgAltAt < ALT_EVERY || !j.to || j.to.kind === 'me') return;
+  if(await Viaggio.positionPermission()!=='granted'||vgRequest||S.recalc||Viaggio.active()?.viaggio!==j.viaggio)return;
   const from = vgFrom(j), da = cands(from), a = cands(j.to); if (!da?.length || !a?.length) return;
   vgAltAt = Date.now(); vgAltBusy = true;
   try {
-    const r = await api(`/api/percorso?da=${encodeURIComponent(da.join(','))}&a=${encodeURIComponent(a.join(','))}${opzQs()}`);
+    const r = await api(`/api/percorso?da=${encodeURIComponent(da.join(','))}&a=${encodeURIComponent(a.join(','))}${opzQs(j.options||S.opz)}`);
     const o = r?.soluzioni?.[0]; if (!o || !Viaggio.active() || Viaggio.active().viaggio !== j.viaggio) return;
     const arrivalDay = ymdOf(o.giornoArrivo);
     let arr = Viaggio.romeMs(arrivalDay || today(), o.arrivi); if (!arrivalDay && arr < Date.now() - 6 * 3600e3) arr += 864e5;
@@ -1048,22 +1059,85 @@ const vgAltHtml = () => {
   const head = v.why === 'soppressa' ? 'Corsa soppressa: c\'è un\'alternativa' : v.why === 'cambio' ? 'Il cambio salta: c\'è un\'alternativa' : 'Trovata alternativa più veloce';
   return `<button type="button" class="vg-alt vg-recalc">${icon('route', 'sm')}<span><b>${esc(head)}</b><small>Linea ${esc(v.linee)} · partenza ${esc(v.parti)}, arrivo ${esc(v.arrivi)}${v.gain ? ` (${v.gain} min prima)` : ''} · tocca per vederla</small></span></button>`;
 };
+let vgRequest=null;
+function cancelVgRequest() {
+  const q=vgRequest;if(!q)return;vgRequest=null;q.controller.abort();if(vgShown()){renderVg();X.plist.querySelector('.vg-acts .vg-recalc')?.focus();}
+}
+function returnToVg() {
+  ++token;clearTimeout(retry);clearInterval(timer);S.loading=false;S.res=null;S.det=null;S.sel=-1;S.edit=null;S.recalc=null;S.vg=true;vgTop=true;render();draw();
+}
+function suggestedStop(j) {
+  const ph=Viaggio.phase(j), R=j.legs.filter(l=>l.t==='r'), r=R[ph.idx];
+  const st=ph.kind==='piedi'||ph.kind==='fine'?R.at(-1)?.a:ph.kind==='cambio'&&R[ph.idx-1]?R[ph.idx-1].a:r?.da;
+  return st?stopEp(st.id,st.name,st.id.split(':')[0]):null;
+}
+function vgRequestHtml() {
+  const q=vgRequest;if(!q)return '';
+  const btn=(act,txt)=>'<button type="button" class="btn vg-request-btn" data-vg-action="'+act+'">'+esc(txt)+'</button>';
+  return '<div class="pp-notice vg-request" role="group" aria-label="Origine del ricalcolo"><b>Ricalcola da qui</b><p role="status">'+esc(q.msg)+'</p><div class="vg-acts">'+
+    (q.wait?btn('cancel','Annulla'):q.onboard?(q.stop?btn('stop','Scendi a '+q.stop.label):'')+btn('not-board','Non sono a bordo')+btn('cancel','Annulla'):
+    (q.stop?btn('stop','Parti da '+q.stop.label):'')+(!q.tried?btn('gps','Usa la mia posizione'):'')+btn('choose','Scegli una fermata')+btn('cancel','Annulla'))+'</div></div>';
+}
+function finishVgOrigin(q,from,earliest=null) {
+  if(vgRequest!==q||Viaggio.active()?.viaggio!==q.id||!X.isOpen())return;
+  vgRequest=null;q.controller.abort();const j=Viaggio.active();vgAlt=null;
+  S.vg=false;vgEndArm=0;S.edit=null;S.q='';S.draft=null;S.formOpen=false;S.recalc={id:j.viaggio,earliest};
+  if(j.options?.mezzi?.length)S.opz={...j.options,mezzi:[...j.options.mezzi]};
+  if(j.to.kind==='me'&&(j.to.lat==null||j.to.lon==null)){S.to=null;S.from=from;S.edit='to';S.when='now';render();return;}
+  show({from,to:{...j.to}});S.recalc={id:j.viaggio,earliest};renderForm();
+}
+async function requestVgGps(q,explicit=false) {
+  if(vgRequest!==q)return;
+  q.wait=true;q.msg='Cerco una posizione recente e precisa…';renderVg();X.plist.querySelector('[data-vg-action="cancel"]')?.focus();
+  const perm=await Viaggio.positionPermission();
+  if(vgRequest!==q)return;
+  const f=perm==='granted'&&(Viaggio.gpsWanted()||explicit)?Viaggio.bestFix([X.meFix?.(),Viaggio.lastFix()]):null;
+  if(f)return finishVgOrigin(q,meEp(f));
+  if(!explicit&&!Viaggio.gpsWanted()){q.wait=false;q.msg='Posizione del viaggio spenta. Scegli come ripartire.';renderVg();return;}
+  q.tried=true;
+  const result=perm==='denied'?{error:'permesso negato'}:await Viaggio.requestFix(q.controller.signal);
+  if(vgRequest!==q||q.controller.signal.aborted)return;
+  if(result.fix)return finishVgOrigin(q,meEp(result.fix));
+  q.wait=false;q.msg='Posizione non utilizzabile: '+result.error+'. Conferma una fermata o scegline un’altra.';renderVg();
+  X.plist.querySelector('.vg-request button')?.focus();
+}
 function recalcVg() {
-  const j = Viaggio.active(); if (!j?.to) { X.toast?.('Arrivo del viaggio non disponibile: scegli il percorso dal pianificatore.', 4000); return; }
-  const from = vgFrom(j); vgAlt = null;
-  S.vg = false; vgEndArm = 0; if (!from) S.from = null;
-  show({ ...(from ? { from } : {}), to: { ...j.to, ...(j.to.kind === 'me' ? { lat: null } : {}) } });
+  const j=Viaggio.active();if(!j?.to){X.toast?.('Arrivo del viaggio non disponibile.',4000);return;}
+  if(vgRequest)cancelVgRequest();
+  const ph=Viaggio.phase(j),r=j.legs.filter(l=>l.t==='r')[ph.idx],confirmed=r?.choice==='boarded'||r?.choice==='still',possible=!r?.choice&&['bordo','scendi'].includes(ph.kind);
+  const q=vgRequest={id:j.viaggio,controller:new AbortController(),stop:suggestedStop(j),wait:false,tried:false,onboard:confirmed||possible,msg:''};
+  if(q.onboard){
+    const p=Viaggio.prediction(j), seg=p.segments[ph.idx], fresh=Number.isFinite(r.nextStopSourceAt)&&Date.now()-r.nextStopSourceAt<=120000, candidate=r.choice==='still'?(r.nextStopAt>Date.now()&&fresh?r.nextStop:null):seg.arr>Date.now()&&!r.cancel?r.a:null;
+    q.stop=candidate?{kind:'stop',id:candidate.id,label:candidate.name,src:candidate.id.split(':')[0],lat:X.stopById.get(candidate.id)?.[2]??candidate.lat??null,lon:X.stopById.get(candidate.id)?.[3]??candidate.lon??null}:null;
+    q.earliest=candidate===r.nextStop?r.nextStopAt:seg.arr;
+    if(!candidate&&r.nextStopAt>Date.now()&&fresh&&r.nextStop){q.stop=stopEp(r.nextStop.id,r.nextStop.name,r.nextStop.id.split(':')[0]);q.earliest=r.nextStopAt;}
+    q.msg=confirmed?(q.stop?'Sei a bordo. La ricerca partirà dalla fermata in cui scenderai.':'Non ho dati sufficienti per indicare una fermata utile. Ricalcola dopo la discesa.'):(q.stop?'Se sei a bordo, scegli dove scendere; altrimenti conferma che non sei a bordo.':'Conferma se sei a bordo prima di ricalcolare.');
+    renderVg();X.plist.querySelector('.vg-request button')?.focus();return;
+  }
+  if(!Viaggio.gpsWanted()){q.msg='Posizione del viaggio spenta. Scegli come ripartire.';renderVg();X.plist.querySelector('.vg-request button')?.focus();return;}
+  requestVgGps(q);
+}
+function vgAction(act) {
+  const q=vgRequest,j=Viaggio.active();if(!q||!j)return;
+  if(act==='cancel')return cancelVgRequest();
+  if(act==='gps')return requestVgGps(q,true);
+  if(act==='not-board'){q.onboard=false;q.earliest=null;q.stop=suggestedStop(j);q.msg='Scegli l’origine della ricerca.';return Viaggio.gpsWanted()?requestVgGps(q):renderVg();}
+  if(act==='stop'&&q.stop)return finishVgOrigin(q,q.stop,q.onboard?q.earliest:null);
+  if(act==='choose'){const id=q.id;cancelVgRequest();S.vg=false;S.from=null;S.to={...j.to};S.when='now';S.edit='from';S.q='';S.recalc={id,earliest:null};S.res=null;S.det=null;S.sel=-1;if(j.options?.mezzi?.length)S.opz={...j.options,mezzi:[...j.options.mezzi]};render();draw();return;}
 }
 function onClick(e) {
   if (!X.isOpen()) return;
   const t = e.target;
+  const action=t.closest('[data-vg-action]');if(action){vgAction(action.dataset.vgAction);return;}
+  const choice=t.closest('[data-vg-choice]');if(choice){if(Viaggio.chooseBoarding(+choice.dataset.idx,choice.dataset.vgChoice)&&choice.dataset.vgChoice==='missed')recalcVg();else X.plist.querySelector('[data-vg-choice]')?.focus({preventScroll:true});return;}
+  if(t.closest('.vg-return')){returnToVg();return;}
   // VIAGGIO GUIDATO, I MIEI VIAGGI, avvisi e condivisione
-  if (t.closest('.vg-plan')) { leaveVg(true); return; }
+  if (t.closest('.vg-plan')) { if(vgRequest)cancelVgRequest();leaveVg(true); return; }
   const lk = t.closest('.vg-lockcb'); if (lk) { Viaggio.setLockWanted(lk.checked); return; }
   const gp = t.closest('.vg-gpscb'); if (gp) { Viaggio.setGpsWanted(gp.checked); return; }   // nel tocco: il browser può chiedere il permesso
   const en = t.closest('.vg-end');
   if (en) {
-    if (Date.now() - vgEndArm < 4000) { vgEndArm = 0; Viaggio.end(); X.toast?.('Viaggio terminato: avvisi annullati.', 3000); return; }
+    if (Date.now() - vgEndArm < 4000) { if(vgRequest)cancelVgRequest();vgEndArm = 0; Viaggio.end(); X.toast?.('Viaggio terminato: avvisi annullati.', 3000); return; }
     vgEndArm = Date.now(); en.classList.add('armed'); en.querySelector('span').textContent = 'Tocca di nuovo per terminare';
     setTimeout(() => { if (en.isConnected && Date.now() - vgEndArm >= 3900) { en.classList.remove('armed'); en.querySelector('span').textContent = 'Termina viaggio'; } }, 4000);
     return;
@@ -1097,7 +1171,7 @@ function onClick(e) {
     show({ ...(sv.from ? { from: { ...sv.from, ...(sv.from.kind === 'me' ? { lat: null } : {}) } } : {}), to: { ...sv.to, ...(sv.to.kind === 'me' ? { lat: null } : {}) }, want: Viaggio.wantOf(sv) });
     return;
   }
-  if (t.closest('[data-s="live"]')) { S.edit = null; S.q = ''; S.vg = true; S.tall = false; vgTop = true; render(); draw(); return; }
+  if (t.closest('[data-s="live"]')) { ++token;S.recalc=null;S.edit = null; S.q = ''; S.vg = true; S.tall = false; vgTop = true; render(); draw(); return; }
   if (t.closest('[data-expand]')) { S.formOpen = true; S.tall = false; render(); X.chips.querySelector('.pp-f')?.focus(); return; }
   if (t.closest('.pp-collapse')) { S.formOpen = false; render(); return; }
   if (t.closest('.pp-tall')) { S.tall = !S.tall; renderBody(); X.changed?.(); return; }

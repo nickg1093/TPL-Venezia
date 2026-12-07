@@ -26,6 +26,7 @@ def nuovo(br, geo=True, avvisi=None, trip=None):
                          extra_http_headers={'X-Forwarded-For': f'10.11.{os.getpid() % 250}.{nip[0] % 250}'})   # una persona = un IP: i limiti di frequenza non falsano la prova
     nip[0] += 1
     ctx.add_init_script(GUIDE_OFF)
+    ctx.add_init_script("""const g=navigator.geolocation,w=g.watchPosition.bind(g),c=g.getCurrentPosition.bind(g);const wrap=cb=>p=>cb({coords:p.coords,timestamp:Date.now()});g.watchPosition=(ok,err,o)=>w(wrap(ok),err,o);g.getCurrentPosition=(ok,err,o)=>c(wrap(ok),err,o);""")
     if os.environ.get('TESTO') in ('1.15', '1.3'): ctx.add_init_script(f"try{{localStorage.setItem('tpl.testo','{os.environ['TESTO']}')}}catch(e){{}}")
     ctx.add_init_script("try{Object.defineProperty(Notification,'permission',{get:()=>'granted'});Notification.requestPermission=()=>Promise.resolve('granted')}catch(e){}")
     page = ctx.new_page(); errs = []
@@ -86,16 +87,17 @@ with sync_playwright() as p:
     da = [l for l in J['legs'] if l['t'] == 'r'][0]['da']; dep = da.get('live') or da['ms']
     vai(page, dep - 60000); pos(ctx, page, da['lat'], da['lon'])
     vai(page, dep + 150000); pos(ctx, page, *offset(da['lat'], da['lon'], 10, 5))
-    t = gw(page)
-    check(t.startswith('Sei ancora a ' + da['name']) and 'Ricalcola da qui' in t, f'mezzo perso: «{t}»')
-    check(page.query_selector('.vg-gw[role=alert]') is not None, 'avviso annunciato ai lettori di schermo (role=alert)')
+    t = page.inner_text('.vg-boarding') if page.query_selector('.vg-boarding') else ''
+    check('Sei salito' in t and 'Ho perso il mezzo' in t, f'salita dubbia: «{t}»')
+    check(page.query_selector('.vg-boarding[role=group]') is not None, 'domanda di salita con gruppo accessibile')
     page.screenshot(path=str(OUT / 'gps-2-perso.png'))
     # 1c. salto del GPS isolato: una lettura lontana non cancella né crea avvisi a caso
     vai(page, dep + 200000)
     ctx.set_geolocation({'latitude': da['lat'] + 0.01, 'longitude': da['lon'], 'accuracy': 15}); page.clock.run_for(16000)
     check(page.query_selector('.vg') is not None, 'salto del GPS: la guida resta')
     pos(ctx, page, da['lat'], da['lon'])      # di nuovo letture buone al pontile
-    page.click('.vg-acts .vg-recalc')
+    if not page.query_selector('[data-vg-choice=missed]'): page.click('[data-vg-choice=ask]')
+    page.click('[data-vg-choice=missed]')
     for _ in range(40):
         page.clock.run_for(500); page.wait_for_timeout(250)
         if page.query_selector('.vg') is None and page.query_selector('.pp-opt, .pp-empty, .pp-err'): break
@@ -135,10 +137,10 @@ with sync_playwright() as p:
 
     # ---- 4. secondo piano, rete assente, soppressa dal tempo reale ----
     print('== secondo piano, rete assente, corsa soppressa')
-    stato = {'canc': False}
+    stato = {'canc': False, 'now': None, 'day': None}
     def trip(route):
         r = route.fetch(); d = r.json()
-        if stato['canc']: d['cancelled'] = True
+        if stato['canc']: d.update(cancelled=True, live=True, detected=True, stale=None, sourceAt=stato['now'], serviceDate=stato['day'])
         route.fulfill(response=r, body=json.dumps(d))
     ctx, page, e5, J = nuovo(br, trip=trip)
     da = [l for l in J['legs'] if l['t'] == 'r'][0]['da']; dep = da.get('live') or da['ms']
@@ -153,7 +155,7 @@ with sync_playwright() as p:
     check(mod(page, 'm.gpsOn()'), 'di nuovo davanti: GPS riacceso')
     ctx.set_offline(True); page.clock.run_for(60000)
     check(page.query_selector('.vg-now') is not None, 'rete assente per un minuto: la guida resta con gli orari salvati')
-    ctx.set_offline(False); stato['canc'] = True
+    ctx.set_offline(False); stato.update(canc=True,now=page.evaluate('Date.now()'),day=next(l for l in J['legs'] if l['t']=='r').get('serviceDay'))
     page.clock.run_for(35000); page.wait_for_timeout(500); page.clock.run_for(16000)
     w = page.inner_text('.vg-warn') if page.query_selector('.vg-warn') else ''
     check('soppressa' in w and 'Ricalcola da qui' in w, f'corsa soppressa dal tempo reale: «{w}»')

@@ -1,3 +1,7 @@
+# v34.3 — candidata In viaggio
+
+Previsioni e GPS rivisti; pubblicazione subordinata al collaudo della candidata. Verifica fisica ancora necessaria.
+
 # STATO DEL PROGETTO — da leggere per primo in ogni nuova conversazione
 
 ## Correzione del 7 dicembre 2026 — candidata v34.2

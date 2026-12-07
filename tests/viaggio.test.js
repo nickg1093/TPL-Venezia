@@ -62,8 +62,8 @@ test('fasi del viaggio: esci, linea, a bordo, scendi, cambio (anche a rischio co
   assert.match(P('08:00').sub, /a piedi 3 min fino a VENEZIA, poi linea 2 per Mestre alle 08:20/);
   assert.equal(P('08:00').short, 'Esci tra 17 min');
   assert.deepEqual([P('08:17').kind, P('08:17').title], ['sali', 'Linea 2 alle 08:20']);
-  assert.deepEqual([P('08:25').kind, P('08:25').title], ['bordo', 'Sei sulla linea 2']);
-  assert.deepEqual([P('08:32').kind, P('08:32').title], ['scendi', 'Scendi a Mestre FS C4']);
+  assert.deepEqual([P('08:25').kind, P('08:25').title], ['bordo', 'Linea 2 · viaggio previsto']);
+  assert.deepEqual([P('08:32').kind, P('08:32').title], ['scendi', 'Discesa prevista a Mestre FS C4']);
   assert.deepEqual([P('08:35').kind, P('08:35').title, P('08:35').warn], ['cambio', 'Cambio: linea 6 alle 08:40', null]);
   assert.match(P('08:35').sub, /^a piedi 2 min fino a Stazione Mestre FS/);
   assert.equal(P('08:45').kind, 'bordo');
@@ -71,9 +71,9 @@ test('fasi del viaggio: esci, linea, a bordo, scendi, cambio (anche a rischio co
   assert.equal(P('08:57').kind, 'fine');
   // tempo reale: la linea 2 arriva alle 08:39, con 2 min a piedi il cambio delle 08:40 è a rischio
   s.legs[1].a.live = at('08:39');
-  assert.match(V.phase(s, at('08:30')).title, /Sei sulla linea 2/);
-  assert.match(V.phase(s, at('08:30')).warn || '', /arrivi alle 08:39: il cambio con la linea 6 delle 08:40 è a rischio/);   // avvisato già a bordo
-  assert.match(V.phase(s, at('08:39')).warn || '', /cambio è a rischio/);
+  assert.match(V.phase(s, at('08:30')).title, /Linea 2 · viaggio previsto/);
+  assert.match(V.phase(s, at('08:30')).warn || '', /Coincidenza persa secondo le stime/);   // avvisato già a bordo
+  assert.match(V.phase(s, at('08:39')).warn || '', /Coincidenza persa secondo le stime/);
 });
 
 test('si può iniziare da 2 ore prima a 10 minuti dopo la partenza; avvisi per esci, cambio e scendi con i minuti a piedi', async () => {
@@ -239,5 +239,75 @@ test('alternativa più veloce: si cerca solo con soppressione, cambio perso o ar
   assert.equal(V.altNeed(s, at('08:30')).why, 'cambio'); assert.equal(V.altNeed(s, at('08:30')).arrive, Infinity);
   delete R[0].a.live; R[1].cancel = true;
   assert.equal(V.altNeed(s, at('08:30')).why, 'soppressa');
-  assert.equal(V.altNeed(s, at('09:10')), null, 'viaggio finito');
+  assert.equal(V.altNeed(s, at('09:10')).why, 'soppressa', 'non si dichiara concluso un viaggio con corsa soppressa');
+});
+
+test('previsione unica: stime iniziali, secondi pedonali, anticipo, ritardo e fonte scaduta', async()=>{
+ const {V}=await load(), at=hm=>V.romeMs('2026-11-16',hm), t=at('08:15');
+ const o={...SOL,parti:'08:15',arrivi:'08:55',tratte:[...SOL.tratte.slice(0,-1),{tipo:'piedi',min:4,sec:225}]};
+ o.tratte[1]={...o.tratte[1],da:{...o.tratte[1].da,live:true,expMs:at('08:18')}};
+ o.tratte[3]={...o.tratte[3],a:{...o.tratte[3].a,live:true,expMs:at('08:51')+15000}};
+ const s=V.snapshot(o,{date:'2026-11-16',from:FROM,to:TO,updatedAt:t}), r=s.legs[3];
+ assert.equal(V.prediction(s,t).leave,at('08:15'));
+ assert.equal(V.prediction(s,t).arrive,at('08:55'));
+ assert.equal(V.timeSource(r.a,t),'Tempo reale');
+ r.a.live=at('08:50')+15000;assert.equal(V.prediction(s,t).arrive,at('08:54'));
+ r.a.live=at('09:30');assert.equal(V.prediction(s,t).arrive,at('09:33')+45000);
+ assert.equal(V.timeSource(r.a,t+180000),'Ultima stima');
+ assert.equal(V.canAutoEnd(s,at('09:00')),false);
+ s.walkStarted=at('09:30');s.legs[1].passed=true;r.passed=true;r.a.live=at('09:45');
+ assert.equal(V.prediction(s,at('09:31')).arrive,at('09:33')+45000);
+ assert.equal(V.phase(s,at('09:31')).kind,'piedi');
+ assert.equal(V.canAutoEnd(s,at('09:55')),true);
+});
+test('salita distinta dalla deduzione, attesa persistente, mezzo perso e cambio perso',async()=>{
+ const {V}=await load(), at=hm=>V.romeMs('2026-11-16',hm), s=V.snapshot(SOL,{date:'2026-11-16',from:FROM,to:TO});
+ assert.match(V.phase(s,at('08:25')).title,/previsto/);
+ assert.equal(V.boardingChoice(s,0,'waiting'),true);
+ assert.match(V.phase(s,at('08:30')).title,/In attesa/);
+ const copy=V.clean(JSON.parse(JSON.stringify(s)));
+ assert.equal(copy.legs[1].choice,'waiting');
+ V.boardingChoice(s,0,'boarded');assert.match(V.phase(s,at('08:25')).title,/Sei sulla linea/);
+ V.boardingChoice(s,0,'missed');assert.equal(V.altNeed(s,at('08:26')).why,'perso');assert.equal(V.canAutoEnd(s,at('10:00')),false);
+ V.boardingChoice(s,0,'boarded');s.legs[1].a.live=at('08:39');
+ assert.equal(V.prediction(s,at('08:30')).segments[1].connection,'persa');
+ s.legs[1].a.live=at('08:37');assert.equal(V.prediction(s,at('08:30')).segments[1].connection,'rischio');
+});
+test('GPS: timestamp effettivo, precisione, fonte più recente, annullamento',async()=>{
+ const {V}=await load(), now=Date.now(), f={lat:45.44,lng:12.32,accuracy:25,at:now-5000};
+ assert.equal(V.bestFix([f,{...f,at:now-70000}],now),f);
+ assert.equal(V.bestFix([f,{...f,at:now-1000,accuracy:150}],now),f);
+ const newer={...f,at:now-1000,accuracy:70};
+ assert.equal(V.bestFix([f,newer],now),newer);
+ assert.equal(V.bestFix([{...f,accuracy:0},{...f,at:now+10}],now),null);
+ const ctrl=new AbortController();ctrl.abort();assert.deepEqual(await V.requestFix(ctrl.signal),{error:'annullata'});
+});
+
+test('discesa da mezzo confermato, viaggio conservato, camminata congelata anche dopo mezzanotte',async()=>{
+ const {V}=await load(), arr=V.romeMs('2026-11-17','00:15');
+ const o={...SOL,parti:'23:55',arrivi:'00:18',giornoPartenza:'20261116',giornoArrivo:'20261117',tratte:[{...SOL.tratte[1],da:{...SOL.tratte[1].da,sched:'23:55',giorno:'20261116'},a:{...SOL.tratte[1].a,sched:'00:15',giorno:'20261117'}},{tipo:'piedi',min:3,sec:185}]};
+ const s=V.snapshot(o,{date:'2026-11-16',from:FROM,to:TO}),r=s.legs[0];
+ V.boardingChoice(s,0,'boarded');
+ assert.equal(V.phase(s,arr+120000).kind,'scendi');
+ assert.equal(V.canAutoEnd(s,arr+3600000),false);
+ V.boardingChoice(s,0,'still');r.nextStop={id:'aut:900',name:'Fermata successiva'};r.nextStopAt=arr+300000;r.nextStopSourceAt=arr+120000;
+ assert.match(V.phase(s,arr+120000).sub,/Fermata successiva/);
+ assert.equal(V.prediction(s,arr+120000).problem.ride.choice,'still');
+ V.boardingChoice(s,0,'alighted');s.walkStarted=arr+120000;
+ r.a.live=arr+600000;
+ const saved=V.clean(JSON.parse(JSON.stringify(s)));
+ assert.equal(V.phase(saved,arr+180000).kind,'piedi');
+ assert.equal(V.prediction(saved,arr+180000).arrive,arr+305000);
+ assert.equal(V.canAutoEnd(saved,arr+30*60000),true);
+});
+test('GPS richiesta unica, precisione insufficiente, permesso negato e callback dopo annullamento',async()=>{
+ const {V}=await load();let calls=0,cb;
+ navigator.geolocation={getCurrentPosition(ok,err){calls++;cb=ok;err({code:1});}};
+ assert.deepEqual(await V.requestFix(),{error:'permesso negato'});
+ navigator.geolocation.getCurrentPosition=ok=>{calls++;ok({coords:{latitude:45,longitude:12,accuracy:200},timestamp:Date.now()});};
+ assert.deepEqual(await V.requestFix(),{error:'posizione imprecisa o non recente'});
+ navigator.geolocation.getCurrentPosition=ok=>{calls++;cb=ok;};
+ const ctrl=new AbortController(),promise=V.requestFix(ctrl.signal);ctrl.abort();
+ cb({coords:{latitude:45,longitude:12,accuracy:10},timestamp:Date.now()});
+ assert.deepEqual(await promise,{error:'annullata'});assert.equal(calls,3);
 });

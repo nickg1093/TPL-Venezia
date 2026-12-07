@@ -1423,7 +1423,7 @@ function fitFree(pts) {
 }
 Plan.init({
   chips: chipsArea, plist, pbadge, pname, psub, pstatus, layer: planLayer, drawLine, stopById, stopLabel,
-  allStops: () => stops, me: () => meLL, isOpen: () => current?.t === 'plan' && !panel.hidden,
+  allStops: () => stops, me: () => meLL, meFix: () => locator.state !== 'off' ? locator.last : null, isOpen: () => current?.t === 'plan' && !panel.hidden,
   map, toast, styleOf: (l, c, s) => styleOf(l, c, s), locate: () => { if (!meLL) locator.start(); }, setPick: (on, msg) => setPlanPick(on, msg), fit: fitFree, favChanged: () => { updateFav(); Favs.refresh(); },
   changed: () => { planLayout(); render(); Nav.sync(); },                // pagine del pianificatore, soluzione mostrata: livelli, mezzi e impaginazione
   openTrip: (t, planned) => {

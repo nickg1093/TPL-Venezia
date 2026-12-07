@@ -64,7 +64,7 @@ const labelsOf = i => new Map(S[i].vehicles.filter(x => x.tripId && x.label).map
 // PIANIFICA PERCORSO (percorso.js): usa gli orari in memoria e, per le partenze di adesso, gli stessi dati in tempo reale dei pannelli.
 // La riga del pannello fermata (rows) dà a ogni tratta proposta lo stesso orario e la stessa dicitura che si vedono aprendo la fermata.
 const LIVE_U = new URL('http://localhost/');
-percorso.init({ G: i => D[i], state: i => S[i]?.state, live: i => S[i]?.live, serviceActive: schedule.serviceActive,
+percorso.init({ G: i => D[i], state: i => S[i]?.state, live: i => S[i]?.live, sourceAt: (i,tid) => Math.max(S[i]?.live?.[tid]?.sourceAt||0,...(S[i]?.vehicles||[]).filter(v=>v.tripId===tid&&!v.old&&!v.sim).map(v=>v.ts||0))||null, serviceActive: schedule.serviceActive,
   rows: (i, sid) => { try { return departuresFor([[i, sid]], LIVE_U).out; } catch { return []; } } });
 // linee "src:route_id,…" (solo linee esistenti)
 function routesParam(u, key, max) {
@@ -92,11 +92,13 @@ function planParams(u) {
   const prefs = { mezzi, cambi: cambi == null ? undefined : +cambi, piediMax: pmax == null ? undefined : +pmax, passo: one('passo', ['lento', 'normale', 'veloce']),
     margine: one('margine', ['normale', 'largo']), pref: one('pref', ['equilibrata', 'veloce', 'cambi', 'piedi']), escludi: new Set(routesParam(u, 'escludi', 8)) };
   const piediReale = q(u, 'piedir') === '1' && piediM != null;   // «tutto a piedi» misurato lungo le strade dal telefono
-  return { da, a, secs: t ? t.secs : null, date: t ? t.date : null, piediM, piediReale, entro, prefs, ...plannerGtfs(t, entro, mezzi) };
+  const rawReady=q(u,'nonPrima'),readyAt=rawReady==null?null:Number(rawReady);
+  if(readyAt!=null&&(t||!Number.isSafeInteger(readyAt)||readyAt>Date.now()+6*3600e3||readyAt<0))throw sec.bad('parametro nonPrima non valido');
+  return { da, a, secs: t ? t.secs : null, date: t ? t.date : null, piediM, piediReale, entro, prefs, readyAt, ...plannerGtfs(t, entro, mezzi, readyAt) };
 }
 // orari per il pianificatore in un'altra data: la stessa versione dei GTFS usata dalla modalità «Programmato» (live.dataFor),
 // in ordine [aut, nav] come in percorso.js. null = orari in uso adesso.
-function plannerGtfs(t, entro, mezzi) {
+function plannerGtfs(t, entro, mezzi, readyAt=null) {
   const cal = require('./calendar'), now = cal.romeParts(), date = t?.date || now.ymd;
   const src = ['aut', 'nav'];
   const enabled = i => !mezzi || (i === 'nav' ? mezzi.has('nav') : mezzi.has('bus') || mezzi.has('tram'));
@@ -105,7 +107,7 @@ function plannerGtfs(t, entro, mezzi) {
   if (!Gs.some((G, n) => enabled(src[n]) && G)) throw fail(404, NO_GTFS);
   const sec = t?.secs ?? now.secs, horizon = percorso.C.HORIZON_S;
   const other = (entro ? sec < 21600 + horizon : sec < 23400) ? cal.addDays(date, -1) :
-    !entro && sec + horizon >= 86400 ? cal.addDays(date, 1) : null;
+    !entro && sec + Math.max(0,(readyAt==null?0:readyAt-Date.now())/1000) + horizon >= 86400 ? cal.addDays(date, 1) : null;
   if (!other) return { Gs };
   const adjacent = src.map((i, n) => {
     if (!enabled(i)) return Gs[n];
@@ -220,7 +222,7 @@ const validStyle = st => {
   const hex = v => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : null);
   return st && (st.shape === 'tile' || st.shape === 'circle') && hex(st.bg) && hex(st.fg) ? { shape: st.shape, bg: hex(st.bg), fg: hex(st.fg) } : null;
 };
-const ABOUT_VERSION = 'v34.2';
+const ABOUT_VERSION = 'v34.3';
 // elenco delle fermate [id, nome, lat, lon, fonte] (stesso formato di /api/stops; lo usa anche la skill Alexa)
 function stopsOut() {
   const out = [];

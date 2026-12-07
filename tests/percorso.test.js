@@ -373,3 +373,13 @@ test('arrivo entro (v33.2): il diretto che parte 30 minuti prima resta tra le pr
   assert.ok(safe, 'la soluzione con margine resta disponibile');
   percorso.init({ G: i => (i === 'aut' ? aut : nav), state: () => ({}), live: () => ({}), serviceActive: () => true, rows: () => [] });
 });
+
+test('ricalcolo a bordo: ricerca live da una fermata non prima della discesa prevista',()=>{
+ const now=Date.now(),cal=require('../calendar'),T=cal.romeParts(now).secs;
+ const A=makeG([{route:'A10',name:'10',stops:['M0','M1','M2'],start:T+60,every:300,hop:120,n:10}],{M0:0,M1:1500,M2:3000});
+ percorso.init({G:i=>i==='aut'?A:nav,state:()=>({}),live:()=>({}),serviceActive:()=>true,rows:()=>[]});
+ const readyAt=now+12*60000, r=percorso.plan({da:[['aut:M0',0]],a:[['aut:M2',0]],readyAt});
+ assert.equal(r.live,true);assert.ok(r.soluzioni.length);
+ for(const o of r.soluzioni)assert.ok(o.partiMs>=readyAt,'nessuna partenza prima della discesa');
+ percorso.init({G:i=>i==='aut'?aut:nav,state:()=>({}),live:()=>({}),serviceActive:()=>true,rows:()=>[]});
+});

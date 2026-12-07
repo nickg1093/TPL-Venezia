@@ -15,7 +15,8 @@ import * as Notify from './notify.js';
 
 const KEY = 'tpl.viaggio', KEY_SAVED = 'tpl.viaggi', KEY_LOCK = 'tpl.viaggio.schermo', MAX_SAVED = 10;
 export const START_BEFORE = 120 * 60e3, START_AFTER = 10 * 60e3;   // si può iniziare da 2 h prima a 10 min dopo la partenza
-const END_AFTER = 20 * 60e3, TICK_MS = 15000, LIVE_MS = 30000;
+const END_AFTER = 20 * 60e3, TICK_MS = 15000, LIVE_MS = 30000, FRESH_MS = 120000;
+const walkMs = l => (Number.isFinite(l.sec) ? l.sec : l.min * 60) * 1000;
 
 // ---- ore di Venezia (Europe/Rome) indipendenti dal fuso del dispositivo ----
 let fmt = null;
@@ -40,45 +41,47 @@ const ROUTE = /^(nav|aut):[A-Za-z0-9_.:|\-/]{1,60}$/, TRIP = /^(nav|aut):[A-Za-z
 // ---- istantanea di una soluzione del pianificatore (quello che serve, niente di più) ----
 // o: soluzione di /api/percorso · date: 'YYYY-MM-DD' del giorno cercato · from/to: punti (come li salva il pianificatore) · nameOf: id -> nome della fermata
 const ll = x => (Number.isFinite(+x?.lat) && Number.isFinite(+x?.lon) && x.lat !== null && x.lon !== null ? { lat: +(+x.lat).toFixed(5), lon: +(+x.lon).toFixed(5) } : {});
-export function snapshot(o, { date, from, to, nameOf = null }) {
+export function snapshot(o, { date, from, to, nameOf = null, updatedAt = Date.now(), options = null }) {
   if (!o || !Array.isArray(o.tratte)) return null;
   date = apiDay(o.giornoPartenza) || date;
   if (!YMD.test(date || '')) return null;
   let day = 0, prev = null;
   const at = (hm, calendarDay) => {                                  // i dati precedenti al giorno esplicito usano gli orari in sequenza
     const explicit = apiDay(calendarDay);
-    if (explicit) return romeMs(explicit, hm);
+    if (explicit) { const result = romeMs(explicit, hm); day = Math.round((Date.parse(explicit) - Date.parse(date)) / 864e5); prev = Number(hm.split(':')[0]) * 60 + Number(hm.split(':')[1]); return result; }
     const [h, m] = String(hm).split(':').map(Number), x = (h % 24) * 60 + m;
     if (prev != null && x < prev - 360) day++;
     prev = x; return romeMs(addDays(date, day), `${p2(h % 24)}:${p2(m)}`);
   };
   const nm = st => String((nameOf && nameOf(st.id)) || st.name || '').slice(0, 80);
-  const leaveMs = at(o.parti), legs = [];
+  const leaveMs = Number.isFinite(o.partiMs) ? o.partiMs : at(o.parti), legs = [];
   for (const t of o.tratte) {
-    if (t.tipo === 'piedi') { legs.push({ t: 'w', min: Math.max(0, Math.round(t.min) || 0), to: t.a ? nm(t.a) : null }); continue; }
+    if (t.tipo === 'piedi') { legs.push({ t: 'w', min: Math.max(0, Math.round(t.min) || 0), sec: Number.isFinite(t.sec) ? Math.max(0, t.sec) : Math.max(0, Math.round(t.min) || 0) * 60, to: t.a ? nm(t.a) : null }); continue; }
     if (t.tipo !== 'mezzo' || !t.tripId || !t.da?.id || !t.a?.id) continue;
-    const dm = at(t.da.sched || t.da.exp, t.da.giorno), am = at(t.a.sched || t.a.exp, t.a.giorno);
+    const dm0 = at(t.da.sched || t.da.exp, t.da.giorno), am0 = at(t.a.sched || t.a.exp, t.a.giorno);
+    const dm = Number.isFinite(t.da.schedMs) ? t.da.schedMs : dm0, am = Number.isFinite(t.a.schedMs) ? t.a.schedMs : am0;
+    const initial = (x, ms) => { const live = (x.live || x.estimated || x.expMs != null && Number.isFinite(x.delay)) && Number.isFinite(x.expMs) ? x.expMs : null; return { ms, live, liveAt: live != null ? (Number.isFinite(x.sourceAt)?x.sourceAt:x.sourceAt===null?null:updatedAt) : null, initial: live ?? ms }; };
     legs.push({ t: 'r', src: t.src === 'nav' ? 'nav' : 'aut', trip: String(t.tripId).slice(0, 100), line: String(t.line || '').slice(0, 12), color: /^#[0-9a-f]{6}$/i.test(t.color || '') ? t.color : null,
       hs: String(t.headsign || '').slice(0, 80), n: Math.max(1, +t.fermate || 1), pos: Array.isArray(t.pos) ? t.pos.slice(0, 2).map(Number) : null,
-      da: { id: t.da.id, name: nm(t.da), hm: t.da.sched || '', ms: dm, ...ll(t.da) }, a: { id: t.a.id, name: nm(t.a), hm: t.a.sched || '', ms: am, ...ll(t.a) } });
+      da: { id: t.da.id, name: nm(t.da), hm: t.da.sched || '', ...initial(t.da, dm), ...ll(t.da) }, a: { id: t.a.id, name: nm(t.a), hm: t.a.sched || '', ...initial(t.a, am), ...ll(t.a) }, cancel: !!(t.da.cancel || t.a.cancel), serviceDay: t.giornoServizio || null });
   }
-  const arriveMs = at(o.arrivi, o.giornoArrivo), rides = legs.filter(l => l.t === 'r');
+  const arriveMs = Number.isFinite(o.arriviMs) ? o.arriviMs : at(o.arrivi, o.giornoArrivo), rides = legs.filter(l => l.t === 'r');
   if (!rides.length) return null;
   const id = (date + '|' + rides.map(r => r.src + r.trip + '@' + r.da.id).join('>')).replace(/[^A-Za-z0-9_|>@:.-]/g, '').slice(0, 300);
   // famiglia (linee e fermate di salita/discesa) e linee: servono a ritrovare la stessa proposta tra gli «altri orari» (v33.2)
   const fam = typeof o.famiglia === 'string' && o.famiglia.length <= 400 ? o.famiglia : null;
   const rotte = Array.isArray(o.rotte) ? o.rotte.filter(x => typeof x === 'string' && ROUTE.test(x)).slice(0, 6) : [];
-  return { v: 1, id, date, from, to, parti: o.parti, arrivi: o.arrivi, minuti: +o.minuti || 0, cambi: +o.cambi || 0, piedi: +o.piedi || 0, leaveMs, arriveMs, legs, ...(fam ? { fam } : {}), ...(rotte.length ? { rotte } : {}) };
+  return { v: 1, id, date, from, to, parti: o.parti, arrivi: o.arrivi, minuti: +o.minuti || 0, cambi: +o.cambi || 0, piedi: +o.piedi || 0, leaveMs, arriveMs, legs, options, ...(fam ? { fam } : {}), ...(rotte.length ? { rotte } : {}) };
 }
 // ricostruzione sicura da memoria
 const sstr = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
 const sid = v => (typeof v === 'string' && /^(nav|aut):[A-Za-z0-9_.:|\-]{1,100}$/.test(v) ? v : null);
 const fin = v => (Number.isFinite(v) ? v : null);
-function cleanStop(x) { const id = sid(x?.id), ms = fin(x?.ms); return id && ms ? { id, name: sstr(x.name, 80), hm: HM.test(x.hm || '') ? x.hm : romeHm(ms), ms, live: fin(x.live), ...ll(x) } : null; }
+function cleanStop(x) { const id = sid(x?.id), ms = fin(x?.ms); return id && ms ? { id, name: sstr(x.name, 80), hm: HM.test(x.hm || '') ? x.hm : romeHm(ms), ms, live: fin(x.live), liveAt: fin(x.liveAt), initial: fin(x.initial) ?? ms, ...ll(x) } : null; }
 function cleanEp(e) {
   if (!e || typeof e !== 'object') return null;
   const k = e.kind, lat = fin(+e.lat), lon = fin(+e.lon), label = sstr(e.label, 100);
-  if (k === 'me') return { kind: 'me', label: 'La mia posizione' };
+  if (k === 'me') return { kind: 'me', label: 'La mia posizione', ...(e.lat != null && e.lon != null && lat != null && lon != null ? { lat, lon } : {}) };
   if (k === 'stop' && sid(e.id)) return { kind: 'stop', id: e.id, label, src: e.src === 'nav' ? 'nav' : 'aut', lat, lon };
   if (k === 'zone' && typeof e.key === 'string' && e.key.length < 120) return { kind: 'zone', key: e.key, label, src: e.src === 'nav' ? 'nav' : 'aut', lat, lon };
   if (k === 'point' && lat != null && lon != null) return { kind: 'point', label: label || 'Punto sulla mappa', lat, lon };
@@ -88,17 +91,17 @@ export function clean(s) {
   if (!s || typeof s !== 'object' || s.v !== 1 || typeof s.id !== 'string' || !YMD.test(s.date || '') || !Array.isArray(s.legs)) return null;
   const legs = [];
   for (const l of s.legs.slice(0, 20)) {
-    if (l?.t === 'w') legs.push({ t: 'w', min: Math.min(180, Math.max(0, Math.round(+l.min) || 0)), to: l.to ? sstr(l.to, 80) : null });
+    if (l?.t === 'w') legs.push({ t: 'w', min: Math.min(180, Math.max(0, Math.round(+l.min) || 0)), sec: Number.isFinite(l.sec) ? Math.max(0, Math.min(10800, l.sec)) : Math.min(180, Math.max(0, Math.round(+l.min) || 0)) * 60, to: l.to ? sstr(l.to, 80) : null });
     else if (l?.t === 'r') {
       const da = cleanStop(l.da), a = cleanStop(l.a); if (!da || !a || typeof l.trip !== 'string' || !/^[A-Za-z0-9_.:|\-]{1,100}$/.test(l.trip)) return null;
       legs.push({ t: 'r', src: l.src === 'nav' ? 'nav' : 'aut', trip: l.trip, line: sstr(l.line, 12), color: /^#[0-9a-f]{6}$/i.test(l.color || '') ? l.color : null, hs: sstr(l.hs, 80),
-        n: Math.max(1, Math.min(200, +l.n || 1)), pos: Array.isArray(l.pos) && l.pos.length === 2 && l.pos.every(Number.isInteger) ? l.pos : null, da, a, cancel: !!l.cancel });
+        n: Math.max(1, Math.min(200, +l.n || 1)), pos: Array.isArray(l.pos) && l.pos.length === 2 && l.pos.every(Number.isInteger) ? l.pos : null, da, a, cancel: !!l.cancel, serviceDay: /^\d{8}$/.test(l.serviceDay || '') ? l.serviceDay : null, choice: ['boarded','waiting','missed','still','alighted'].includes(l.choice) ? l.choice : null, asked: !!l.asked, passed: !!l.passed, ...(Number.isFinite(l.nextStopAt) && sid(l.nextStop?.id) ? { nextStopAt: l.nextStopAt, nextStopSourceAt:fin(l.nextStopSourceAt), nextStop: { id: l.nextStop.id, name: sstr(l.nextStop.name, 80) } } : {}) });
     }
   }
   const leaveMs = fin(s.leaveMs), arriveMs = fin(s.arriveMs);
   if (!legs.some(l => l.t === 'r') || !leaveMs || !arriveMs || !HM.test(s.parti || '') || !HM.test(s.arrivi || '')) return null;
   return { v: 1, id: s.id.slice(0, 300), date: s.date, from: cleanEp(s.from), to: cleanEp(s.to), parti: s.parti, arrivi: s.arrivi, minuti: Math.max(0, +s.minuti || 0),
-    cambi: Math.max(0, +s.cambi || 0), piedi: Math.max(0, +s.piedi || 0), leaveMs, arriveMs, legs,
+    cambi: Math.max(0, +s.cambi || 0), piedi: Math.max(0, +s.piedi || 0), leaveMs, arriveMs, legs, walkStarted: fin(s.walkStarted), options: s.options && typeof s.options === 'object' ? { mezzi: Array.isArray(s.options.mezzi) ? s.options.mezzi.filter(x => x === 'nav' || x === 'aut').slice(0,2) : ['nav','aut'], pref: ['equilibrata','veloce','piedi','cambi'].includes(s.options.pref) ? s.options.pref : 'equilibrata', passo: ['calma','normale','svelta'].includes(s.options.passo) ? s.options.passo : 'normale' } : null,
     ...(typeof s.fam === 'string' && s.fam.length <= 400 ? { fam: s.fam } : {}),
     ...(Array.isArray(s.rotte) && s.rotte.every(x => typeof x === 'string' && ROUTE.test(x)) ? { rotte: s.rotte.slice(0, 6) } : {}),
     ...(s.started ? { started: fin(s.started), viaggio: /^[A-Za-z0-9_-]{6,40}$/.test(s.viaggio || '') ? s.viaggio : null, notif: sstr(s.notif, 300), mode: s.mode === 'push' || s.mode === 'poll' ? s.mode : null } : {}) };
@@ -106,7 +109,7 @@ export function clean(s) {
 const rides = s => s.legs.filter(l => l.t === 'r');
 const fromLabel = s => s.from?.label || 'Partenza', toLabel = s => s.to?.label || 'Arrivo';
 // si può iniziare adesso? (oggi, da 2 ore prima a 10 minuti dopo la partenza)
-export const startable = (s, now = Date.now()) => !!s && s.leaveMs - START_BEFORE <= now && now <= rides(s)[0].da.ms + START_AFTER && now < s.arriveMs;
+export const startable = (s, now = Date.now()) => !!s && prediction(s, now).leave - START_BEFORE <= now && now <= expected(rides(s)[0].da) + START_AFTER && now < prediction(s, now).arrive;
 
 // ---- PROPOSTA ESATTA (v33.2): viaggio salvato e link condiviso portano la firma della soluzione scelta ----
 // firma = corse in ordine («nav:NAV_ACTV_656_86>aut:…»): una proposta è la stessa se usa le stesse corse (le fermate di salita possono cambiare
@@ -177,7 +180,7 @@ export const savedById = id => saved.find(s => s.id === id) || null;
 
 // ---- VIAGGIO IN CORSO ----
 let J = null, tickT = null, liveT = 0, lock = null, listeners = new Set(), liveErr = 0;
-try { J = clean(JSON.parse(localStorage.getItem(KEY) || 'null')); if (J && Date.now() > J.arriveMs + END_AFTER) J = null; } catch { J = null; }
+try { J = clean(JSON.parse(localStorage.getItem(KEY) || 'null')); /* Si rivaluta dopo aver aggiornato il feed: l'orario iniziale non chiude il viaggio. */ } catch { J = null; }
 const writeJ = () => { try { if (J) localStorage.setItem(KEY, JSON.stringify(J)); else localStorage.removeItem(KEY); } catch { /* solo in memoria */ } };
 export const active = () => J;
 export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn); };
@@ -202,8 +205,8 @@ export function watchItems(s, now = Date.now(), styleOf = () => null) {
   for (const l of s.legs) {
     if (l.t === 'w') { walk += l.min; continue; }
     const style = styleOf(l.line, l.color, l.src), base = { trip: `${l.src}:${l.trip}`, line: l.line, headsign: l.hs, style };
-    if (now < l.da.ms - 90e3) out.push({ ...base, stop: l.da.id, stopName: l.da.name, ruolo: k === 0 ? 'esci' : 'cambio', walk, lead: Math.min(45, Math.max(2, walk + (k === 0 ? 2 : 3))) });
-    if (now < l.a.ms - 60e3) out.push({ ...base, stop: l.a.id, stopName: l.a.name, ruolo: 'scendi', walk: 0, lead: 2 });
+    if (now < expected(l.da) - 90e3) out.push({ ...base, stop: l.da.id, stopName: l.da.name, ruolo: k === 0 ? 'esci' : 'cambio', walk, lead: Math.min(45, Math.max(2, walk + (k === 0 ? 2 : 3))) });
+    if (now < expected(l.a) - 60e3) out.push({ ...base, stop: l.a.id, stopName: l.a.name, ruolo: 'scendi', walk: 0, lead: 2 });
     walk = 0; k++;
   }
   return out.slice(0, 8);
@@ -217,21 +220,22 @@ export function momenti(s) {
 // -> { ok, msg }  (msg: com'è andata con le notifiche, sempre detto chiaramente)
 export async function start(s, styleOf) {
   if (J) await end(true);
-  J = { ...s, started: Date.now(), viaggio: randId(), notif: '', mode: null };
-  writeJ(); startTimers(); acquire(); emit();
+  J = { ...s, started: Date.now(), viaggio: randId(), notif: '', mode: null };notificationHealth='ok';healthAt=0;liveErr=0;liveT=0;
+  writeJ(); startTimers(); acquire(); emit(); refreshLive(true); gpsSync(true);
   const items = watchItems(J, Date.now(), styleOf);
   let msg;
   if (!items.length) msg = 'Il viaggio è già quasi finito: nessun avviso da attivare.';
   else {
-    const r = await Notify.startJourney(J.viaggio, items).catch(e => ({ ok: false, msg: e.message }));
-    if (!J) return { ok: false, msg: '' };                           // terminato nel frattempo
+    const id = J.viaggio;
+    const r = await Notify.startJourney(id, items).catch(e => ({ ok: false, msg: e.message }));
+    if (!J || J.viaggio !== id) { await Notify.stopJourney(id, true); return { ok: false, msg: '' }; }                           // terminato nel frattempo
     if (r.ok) {
       J.mode = r.mode;
       msg = r.mode === 'push' ? `Notifiche attive: ti avviso quando ${momenti(J)}, anche con l'app chiusa.` : r.note;
       if (r.made < r.total) msg += ` (${r.total - r.made} ${r.total - r.made === 1 ? 'avviso non attivato' : 'avvisi non attivati'})`;
     } else msg = (r.msg || 'Notifiche non disponibili.') + ' Tieni l\'app aperta: le indicazioni restano qui.';
   }
-  J.notif = msg; writeJ(); emit(); refreshLive(true); gpsSync(true);   // dentro il tocco di «Inizia il viaggio»: il permesso si può chiedere
+  J.notif = msg; writeJ(); emit();   // dentro il tocco di «Inizia il viaggio»: il permesso si può chiedere
   return { ok: true, msg };
 }
 export async function end(quiet = false) {
@@ -242,55 +246,94 @@ export async function end(quiet = false) {
 
 // ---- FASE DEL VIAGGIO: cosa fare adesso (funzione pura, provata nei test) ----
 // -> { key, kind, idx, title, when (istante del conto alla rovescia), sub, short, warn? }
-export function phase(s, now = Date.now()) {
-  const R = rides(s), t = x => x.live ?? x.ms;
-  let walk = 0, k = 0;
-  for (let i = 0; i < s.legs.length; i++) {
-    const l = s.legs[i];
-    if (l.t === 'w') { walk += l.min; continue; }
-    const dep = t(l.da), arr = t(l.a), prev = k > 0 ? R[k - 1] : null;
-    const cancel = l.cancel ? 'La corsa risulta soppressa: tocca «Ricalcola da qui» per un\'altra soluzione.' : null;
-    if (now < dep - 30e3) {
-      const lineTxt = `linea ${l.line}${l.hs ? ' per ' + l.hs : ''}`;
-      if (k === 0) {
-        // ora di uscita: quella della soluzione (come nella riga «Partenza»), spostata del ritardo o anticipo della corsa
-        const leave = Math.min(s.leaveMs, l.da.ms - walk * 60e3) + (dep - l.da.ms);
-        if (walk > 0 && now < leave - 60e3) return { key: `esci${k}`, kind: 'esci', idx: k, title: `Esci alle ${romeHm(leave)}`, when: leave, sub: `${walkTxt(walk)} fino a ${l.da.name}, poi ${lineTxt} alle ${romeHm(dep)}`, short: `Esci ${inTxt(leave, now)}`, warn: cancel };
-        return { key: `sali${k}`, kind: 'sali', idx: k, title: `Linea ${l.line} alle ${romeHm(dep)}`, when: dep, sub: `${walk > 0 ? 'Vai a ' : 'Da '}${l.da.name}${l.hs ? ' · direzione ' + l.hs : ''}`, short: `Linea ${l.line} ${inTxt(dep, now)}`, warn: cancel };
-      }
-      const late = prev && t(prev.a) + walk * 60e3 > dep;
-      return { key: `cambio${k}`, kind: 'cambio', idx: k, title: `Cambio: linea ${l.line} alle ${romeHm(dep)}`, when: dep, sub: `${walk > 0 ? `${walkTxt(walk)} fino a ` : 'Da '}${l.da.name}${l.hs ? ' · direzione ' + l.hs : ''}`,
-        short: `Cambio ${inTxt(dep, now)}`, warn: cancel || (late ? `Con gli orari di adesso arrivi alle ${romeHm(t(prev.a))}: il cambio è a rischio. Se lo perdi, tocca «Ricalcola da qui».` : null) };
-    }
-    if (now < arr - 30e3) {
-      const soon = arr - now <= 3 * 60e3;
-      // già a bordo: si avvisa subito se, con gli orari di adesso, il cambio successivo non riesce
-      let j = i + 1, w2 = 0; while (s.legs[j]?.t === 'w') w2 += s.legs[j++].min;
-      const nx = s.legs[j], risk = nx?.t === 'r' && arr + w2 * 60e3 > t(nx.da) ? `Con gli orari di adesso arrivi alle ${romeHm(arr)}: il cambio con la linea ${nx.line} delle ${romeHm(t(nx.da))} è a rischio.` : null;
-      return { key: `bordo${k}`, kind: soon ? 'scendi' : 'bordo', idx: k, title: soon ? `Scendi a ${l.a.name}` : `Sei sulla linea ${l.line}`, when: arr,
-        sub: soon ? `Arrivo alle ${romeHm(arr)}: preparati a scendere` : `Scendi a ${l.a.name} alle ${romeHm(arr)}${l.hs ? ' · direzione ' + l.hs : ''}`, short: `Scendi ${inTxt(arr, now)}`, warn: cancel || risk };
-    }
-    walk = 0; k++;
+// Un solo modello per fasi, etichette, arrivo, alternative e chiusura.
+// Una stima scaduta rimane l'ultima stima, non un nuovo orario in tempo reale.
+export const expected = x => Number.isFinite(x?.live) ? x.live : x.ms;
+export const timeSource = (x, now = Date.now()) => !Number.isFinite(x?.live) ? 'Programmato' : Number.isFinite(x.liveAt) && now - x.liveAt <= FRESH_MS && x.liveAt <= now + 60e3 ? 'Tempo reale' : 'Ultima stima';
+export function prediction(s, now = Date.now()) {
+  const R = rides(s), first = R[0], last = R.at(-1), segments = [];
+  let w = 0, head = 0, prev = null;
+  for (const l of s.legs) {
+    if (l.t === 'w') { w += walkMs(l); continue; }
+    const dep = expected(l.da), arr = expected(l.a);
+    if (!prev) head = w;
+    const slack = prev ? dep - expected(prev.a) - w : null;
+    const connection = slack == null || l.passed || l.choice === 'boarded' || l.choice === 'still' ? null : slack < 0 ? 'persa' : slack < 120e3 ? 'rischio' : null;
+    segments.push({ ride: l, dep, arr, walk: w, connection }); prev = l; w = 0;
   }
-  const last = R[R.length - 1], arrive = Math.max(s.arriveMs, t(last.a) + walk * 60e3);
-  if (walk > 0 && now < arrive) return { key: 'piedi', kind: 'piedi', idx: k, title: 'Ultimo tratto a piedi', when: arrive, sub: `${walkTxt(walk)} fino a ${toLabel(s)} · arrivo alle ${romeHm(arrive)}`, short: 'Quasi arrivato' };
-  return { key: 'fine', kind: 'fine', idx: k, title: 'Sei arrivato', when: null, sub: `${toLabel(s)} · il viaggio si chiude da solo tra poco`, short: 'Arrivato' };
+  const pending=segments.some(x=>x.ride.choice==='waiting'&&x.dep<=now&&!x.ride.passed);
+  const problem = segments.find(x => !x.ride.passed && (x.ride.choice === 'missed' || x.ride.choice === 'still' || x.ride.cancel || x.connection === 'persa'));
+  const uncertain = segments.some(x => !x.ride.passed && [x.ride.da,x.ride.a].some(y => timeSource(y, now) === 'Ultima stima'));
+  return { leave: expected(first.da) - head, arrive: (s.walkStarted ?? expected(last.a)) + w, tail: w, segments, problem, uncertain, pending,
+    source: s.walkStarted ? 'Stima camminata' : timeSource(last.a, now) };
 }
-export const phaseNow = () => (J ? phase(J) : null);
-// ARRIVO PREVISTO con il tempo reale (Infinity se una corsa è soppressa o un cambio è già perso) e motivo per cercare un'alternativa:
-// solo ritardo grave (≥ 8 min sull'arrivo) o problema della fase (soppressa, cambio a rischio). Funzione pura, provata nei test.
+const rideWarn = (p, k) => {
+  const x = p.segments[k], nx = p.segments[k+1], next = x?.connection ? x : nx?.connection ? nx : null;
+  if (x?.ride.cancel || nx?.ride.cancel) return 'La corsa risulta soppressa: tocca «Ricalcola da qui» per un’altra soluzione.';
+  if (next) return next.connection === 'persa' ? 'Coincidenza persa secondo le stime, considerando il tratto a piedi. Ricalcola da qui.' : 'Coincidenza a rischio: margine ridotto, considerando il tratto a piedi.';
+  return null;
+};
+export function phase(s, now = Date.now()) {
+  const p = prediction(s, now), R = rides(s);
+  for (let k = 0; k < R.length && !s.walkStarted; k++) {
+    const { ride:l, dep, arr, walk } = p.segments[k], w = Math.round(walk/60000), warn = rideWarn(p,k);
+    if (l.passed) continue;
+    if (l.choice === 'missed') return {key:'perso'+k,kind:'sali',idx:k,title:'Hai perso la linea '+l.line,when:null,sub:'Cerca una nuova soluzione dalla tua posizione o dalla fermata.',short:'Mezzo perso',warn};
+    if (l.choice === 'still') return {key:'ancora'+k,kind:'scendi',idx:k,title:'Sei ancora a bordo',when:l.nextStopAt>now&&now-l.nextStopSourceAt<=FRESH_MS?l.nextStopAt:null,sub:l.nextStopAt>now&&now-l.nextStopSourceAt<=FRESH_MS&&l.nextStop ? 'Prossima fermata utile: '+l.nextStop.name : 'Scendi alla prossima fermata utile, poi ricalcola.',short:'Discesa mancata',warn};
+    if (l.cancel) return {key:'soppressa'+k,kind:'sali',idx:k,title:'Linea '+l.line+' · corsa soppressa',when:null,sub:'Cerca un’alternativa.',short:'Corsa soppressa',warn};
+    if (l.choice === 'waiting' || l.choice !== 'boarded' && now < dep) {
+      const leave = p.leave, lineTxt = 'linea '+l.line+(l.hs?' per '+l.hs:'');
+      if (k===0 && walk>0 && now < leave-60e3 && l.choice !== 'waiting') return {key:'esci'+k,kind:'esci',idx:k,title:'Esci alle '+romeHm(leave),when:leave,sub:walkTxt(w)+' fino a '+l.da.name+', poi '+lineTxt+' alle '+romeHm(dep),short:'Esci '+inTxt(leave,now),warn};
+      const title = l.choice === 'waiting' && dep <= now ? 'In attesa della linea '+l.line : (k?'Cambio: linea ':'Linea ')+l.line+' alle '+romeHm(dep);
+      return {key:(k?'cambio':'sali')+k,kind:k?'cambio':'sali',idx:k,title,when:dep>now?dep:null,sub:(k&&walk>0?walkTxt(w)+' fino a ':walk>0?'Vai a ':'Da ')+l.da.name+(l.hs?' · direzione '+l.hs:''),short:'Linea '+l.line+' '+(dep>now?inTxt(dep,now):'in attesa'),warn};
+    }
+    if (now < arr) {
+      const soon=arr-now<=3*60e3, confirmed=l.choice==='boarded';
+      return {key:'bordo'+k,kind:soon?'scendi':'bordo',idx:k,title:confirmed?(soon?'Scendi a '+l.a.name:'Sei sulla linea '+l.line):(soon?'Discesa prevista a '+l.a.name:'Linea '+l.line+' · viaggio previsto'),when:arr,
+        sub:(confirmed?'Scendi a ':'Se sei a bordo, scendi a ')+l.a.name+' alle '+romeHm(arr)+(l.hs?' · direzione '+l.hs:''),short:'Discesa '+inTxt(arr,now),warn};
+    }
+    if(l.choice==='boarded') return {key:'discesa-verifica'+k,kind:'scendi',idx:k,title:'Sei sceso a '+l.a.name+'?',when:null,sub:'Conferma la discesa o indica che sei ancora a bordo.',short:'Conferma discesa',warn};
+    // Non si assume che un utente che ha dichiarato di attendere sia salito.
+    if (p.segments[k+1]?.connection === 'persa' && !R[k+1].passed && R[k+1].choice !== 'boarded') return {key:'cambio-perso'+(k+1),kind:'cambio',idx:k+1,title:'Coincidenza persa secondo le stime',when:null,sub:'Ricalcola da qui per trovare una nuova soluzione.',short:'Coincidenza persa',warn:rideWarn(p,k)};
+  }
+  if (p.problem) return {key:'problema',kind:'sali',idx:Math.max(0,R.indexOf(p.problem.ride)),title:'Viaggio da verificare',when:null,sub:'Ricalcola da qui o termina il viaggio.',short:'Viaggio da verificare',warn:rideWarn(p,R.indexOf(p.problem.ride))};
+  if (p.tail>0 && now<p.arrive) return {key:'piedi',kind:'piedi',idx:R.length,title:'Ultimo tratto a piedi',when:p.arrive,sub:walkTxt(Math.round(p.tail/60000))+' fino a '+toLabel(s)+' · arrivo alle '+romeHm(p.arrive),short:'Quasi arrivato'};
+  return {key:'fine',kind:'fine',idx:R.length,title:'Arrivo previsto raggiunto',when:null,sub:toLabel(s)+' · termina il viaggio se sei arrivato',short:'Arrivo previsto'};
+}
+export const phaseNow = () => J ? phase(J) : null;
 export function altNeed(s, now = Date.now()) {
   if (!s) return null;
-  const R = rides(s), t = x => x.live ?? x.ms, ph = phase(s, now);
-  if (ph.kind === 'fine' || ph.kind === 'piedi') return null;
-  let tail = 0; for (let i = s.legs.length - 1; i >= 0 && s.legs[i].t === 'w'; i--) tail += s.legs[i].min;
-  if (R.some(r => r.cancel && now < t(r.a))) return { why: 'soppressa', arrive: Infinity };
-  for (let k = 1; k < R.length; k++) {                             // cambio già perso con gli orari di adesso
-    let i = s.legs.indexOf(R[k]) - 1, w = 0; while (i >= 0 && s.legs[i].t === 'w') w += s.legs[i--].min;
-    if (now < t(R[k].da) && t(R[k - 1].a) + w * 60e3 > t(R[k].da) + 60e3) return { why: 'cambio', arrive: Infinity };
+  const p=prediction(s,now), ph=phase(s,now);
+  if (ph.kind==='fine'||ph.kind==='piedi') return null;
+  if (p.problem) return {why:p.problem.ride.cancel?'soppressa':p.problem.connection==='persa'?'cambio':'perso',arrive:Infinity};
+  return p.arrive-s.arriveMs>=8*60e3?{why:'ritardo',arrive:p.arrive}:null;
+}
+export function boardingChoice(s, idx, choice) {
+  const r=rides(s)[idx];
+  if (!r || r.cancel || !['boarded','waiting','missed','still','alighted','ask'].includes(choice)) return false;
+  if(choice==='ask') r.asked=true;
+  else {r.choice=choice; r.asked=false; if(choice==='still'){s.walkStarted=null;r.passed=false;} if(choice==='boarded') { s.walkStarted=null; for(const prev of rides(s).slice(0,idx)) prev.passed=true; } if(choice==='alighted') {r.passed=true;if(idx===rides(s).length-1&&prediction(s).tail>0)s.walkStarted=Date.now();} }
+  return true;
+}
+export function chooseBoarding(idx, choice) {
+  if(!J) return false;
+  if(choice==='walking') { const last=rides(J).at(-1); if(phase(J).kind!=='piedi'||!last)return false;last.passed=true;last.choice='alighted';J.walkStarted=Date.now();writeJ();emit();return true; }
+  if(!boardingChoice(J,idx,choice)) return false;
+  if(choice==='missed') {const id=J.viaggio; Notify.stopJourney(id,true).catch(()=>{}); J.mode=null; J.notif='Mezzo perso: avvisi del percorso precedente annullati.';}
+  writeJ(); emit(); refreshLive(true); return true;
+}
+export function canAutoEnd(s, now=Date.now()) {
+  const p=prediction(s,now);
+  return !!rides(s).at(-1)?.passed&&!p.problem&&!p.uncertain&&phase(s,now).kind==='fine'&&now>p.arrive+END_AFTER;
+}
+function advance(s,now) {
+  const ph=phase(s,now), p=prediction(s,now);
+  // Solo passaggi comunicati dal feed (o confermati dal passeggero) rendono definitivo il progresso.
+  for(let i=0;i<ph.idx;i++) {
+    const r=rides(s)[i];if(r&&r.reportPassed&&!r.choice)r.passed=true;
   }
-  const arrive = t(R[R.length - 1].a) + tail * 60e3;
-  return arrive - s.arriveMs >= 8 * 60e3 ? { why: 'ritardo', arrive } : null;
+  const last=rides(s).at(-1);
+  if(!p.problem&&last.passed&&p.tail>0&&(ph.kind==='piedi'||ph.kind==='fine')&&!s.walkStarted)s.walkStarted=expected(last.a);
 }
 
 // ---- POSIZIONE DURANTE IL VIAGGIO (v33.2): GPS solo quando serve, mai a bordo né ad app nascosta ----
@@ -298,7 +341,7 @@ export function altNeed(s, now = Date.now()) {
 // quanto manca alla fermata). A bordo e con l'app nascosta è spento: lì lavorano gli orari in tempo reale e le notifiche del server.
 // La posizione resta sul telefono (non va mai al server). Si accende da sola solo se il permesso c'è già o se l'hai attivata tu con un tocco.
 const KEY_GPS = 'tpl.viaggio.gps', GPS_OPTS = { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 };
-let gpsId = null, gpsFix = null, gpsHist = [], gpsPerm = null, gpsErr = null, gpsEmitAt = 0;
+let gpsGeneration=0, gpsId = null, gpsFix = null, gpsHist = [], gpsPerm = null, gpsErr = null, gpsEmitAt = 0;
 export const gpsSupported = () => typeof navigator !== 'undefined' && 'geolocation' in navigator;
 export const gpsWanted = () => { try { return localStorage.getItem(KEY_GPS) !== '0'; } catch { return true; } };
 const distM = (a, b) => Math.hypot((a.lat - b.lat) * 111320, (a.lon - b.lon) * 111320 * Math.cos(a.lat * Math.PI / 180));
@@ -307,8 +350,9 @@ export function gpsTarget(s, ph, now = Date.now()) {
   if (!s || !ph) return null;
   const R = rides(s), first = s.legs.findIndex(l => l.t === 'r'), walk0 = s.legs.slice(0, first).some(l => l.t === 'w' && l.min > 0);
   if (ph.kind === 'esci') return ph.when - now <= 5 * 60e3 ? { stop: R[0].da, why: 'verso la fermata' } : null;
-  if (ph.kind === 'sali') return ph.idx === 0 && walk0 ? { stop: R[0].da, why: 'verso la fermata' } : null;
+  if (ph.kind === 'sali' && R[ph.idx] && !R[ph.idx].cancel && R[ph.idx].choice !== 'missed') return (ph.when && ph.when-now>5*60e3) ? null : { stop: R[ph.idx].da, why: 'verso la fermata' };
   if (ph.kind === 'cambio') {
+    if(!R[ph.idx]||R[ph.idx].choice==='missed')return null;
     let i = s.legs.indexOf(R[ph.idx]) - 1, w = 0; while (i >= 0 && s.legs[i].t === 'w') w += s.legs[i--].min;
     return w > 0 ? { stop: R[ph.idx].da, why: 'verso la fermata del cambio' } : null;
   }
@@ -323,8 +367,8 @@ export function gpsTarget(s, ph, now = Date.now()) {
 const SALITA_MS = 4 * 60e3, DISCESA_MS = 6 * 60e3;
 export function checkRide(s, now = Date.now()) {
   if (!s) return null;
-  const R = rides(s), t = x => x.live ?? x.ms;
-  for (let k = 0; k < R.length; k++) { const dep = t(R[k].da); if (now >= dep && now < dep + SALITA_MS && now < t(R[k].a)) return { kind: 'salita', k, stop: R[k].da, since: now - dep }; }
+  const R = rides(s), t = expected;
+  for (let k = 0; k < R.length; k++) { const dep = t(R[k].da); if (!R[k].choice && !R[k].cancel && now >= dep && now < dep + SALITA_MS && now < t(R[k].a)) return { kind: 'salita', k, stop: R[k].da, since: now - dep }; }
   for (let k = R.length - 1; k >= 0; k--) { const arr = t(R[k].a); if (now >= arr && now < arr + DISCESA_MS) return { kind: 'discesa', k, stop: R[k].a, since: now - arr }; }
   return null;
 }
@@ -332,7 +376,7 @@ export function checkRide(s, now = Date.now()) {
 // un salto isolato del GPS non basta.
 export function gpsWarn(s, fixes, now = Date.now()) {
   const c = checkRide(s, now); if (!c || !Number.isFinite(c.stop?.lat)) return null;
-  const ok = (fixes || []).filter(f => f && now - f.at <= 60e3 && f.acc <= 100);
+  const ok = (fixes || []).filter(f => f && now - f.at >= 0 && now - f.at <= 60e3 && f.acc > 0 && f.acc <= 100);
   if (ok.length < 2 || ok[ok.length - 1].at - ok[0].at < 8e3) return null;
   const l = rides(s)[c.k], d = f => distM(f, c.stop), t0 = now - c.since;
   if (c.kind === 'salita') {
@@ -346,79 +390,131 @@ export function gpsWarn(s, fixes, now = Date.now()) {
   return `Sei a circa ${m >= 1000 ? (m / 1000).toFixed(1).replace('.', ',') + ' km' : m + ' m'} da ${c.stop.name}: se non sei sceso, scendi alla prossima fermata e tocca «Ricalcola da qui».`;
 }
 
-function gpsStop() { if (gpsId != null) { try { navigator.geolocation.clearWatch(gpsId); } catch { /* niente */ } gpsId = null; } }
+function gpsStop() { gpsGeneration++; if (gpsId != null) { try { navigator.geolocation.clearWatch(gpsId); } catch { /* niente */ } gpsId = null; } }
 async function gpsPermState() {
-  try { const p = await navigator.permissions?.query?.({ name: 'geolocation' }); gpsPerm = p?.state || null; } catch { gpsPerm = null; }
+  try { const p = await navigator.permissions?.query?.({ name: 'geolocation' }); gpsPerm = p?.state || null; if(gpsPerm==='denied'){gpsStop();gpsFix=null;gpsHist=[];gpsErr='negato';} if (p) p.onchange = () => { gpsPerm=p.state; if(p.state==='denied'){ gpsStop(); gpsFix=null; gpsHist=[]; gpsErr='negato'; emit(); } }; } catch { gpsPerm = null; }
   return gpsPerm;
 }
 function gpsStart() {
   if (gpsId != null || !gpsSupported()) return;
+  const generation=++gpsGeneration;
   gpsId = navigator.geolocation.watchPosition(pos => {
-    const c = pos.coords; if (!Number.isFinite(c.latitude)) return;
-    gpsFix = { lat: c.latitude, lon: c.longitude, acc: c.accuracy || 0, at: Date.now() }; gpsErr = null;
+    if(generation!==gpsGeneration)return;
+    const c = pos.coords; if (!gpsWanted() || gpsId == null || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude) || !Number.isFinite(pos.timestamp)) return;
+    gpsFix = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, at: pos.timestamp }; gpsErr = null;
     gpsHist = [...gpsHist.filter(f => gpsFix.at - f.at <= 60e3), gpsFix].slice(-4);
+    const check=J&&checkRide(J); if(check?.kind==='salita'&&gpsWarn(J,gpsHist)) { rides(J)[check.k].asked=true; writeJ(); }
     if (Date.now() - gpsEmitAt > 10000) { gpsEmitAt = Date.now(); emit(); }   // al massimo un ridisegno ogni 10 s
-  }, err => { gpsErr = err.code === 1 ? 'negato' : 'assente'; if (err.code === 1) { gpsStop(); try { localStorage.setItem(KEY_GPS, '0'); } catch { /* niente */ } } emit(); }, GPS_OPTS);
+  }, err => { if(generation!==gpsGeneration)return;gpsErr = err.code === 1 ? 'negato' : 'assente'; if (err.code === 1) { gpsPerm='denied'; gpsFix=null; gpsHist=[]; gpsStop(); try { localStorage.setItem(KEY_GPS, '0'); } catch { /* niente */ } } emit(); }, GPS_OPTS);
 }
 // accende o spegne secondo la fase (chiamata a ogni passo del viaggio); gesto = true se viene da un tocco (può chiedere il permesso)
 async function gpsSync(gesto = false) {
   const ph = J ? phase(J) : null, tgt = J && !document.hidden && gpsWanted() && gpsSupported() ? gpsTarget(J, ph) : null;
   if (!tgt) { gpsStop(); return; }
-  if (!gesto && gpsPerm !== 'granted' && (await gpsPermState()) !== 'granted') return;   // senza permesso già dato si aspetta un tocco
+  if (!gesto && (await gpsPermState()) !== 'granted') return;
+  if (!J || document.hidden || !gpsWanted()) return;   // senza permesso già dato si aspetta un tocco
   gpsStart();
 }
-export function setGpsWanted(v) { try { localStorage.setItem(KEY_GPS, v ? '1' : '0'); } catch { /* facoltativo */ } gpsErr = null; if (v) gpsSync(true); else gpsStop(); emit(); }
+export function setGpsWanted(v) { try { localStorage.setItem(KEY_GPS, v ? '1' : '0'); } catch { /* facoltativo */ } gpsErr = null; if (v) gpsSync(true); else { gpsStop(); gpsFix=null; gpsHist=[]; } emit(); }
 // riga per la schermata: stato del GPS e distanza dalla fermata
 export function gpsLine(s = J, now = Date.now()) {
   if (!s || !gpsSupported()) return '';
+  if(gpsPerm==='denied')return 'Posizione non permessa: la puoi consentire dalle impostazioni del browser.';
   if (!gpsWanted()) return gpsErr === 'negato' ? 'Posizione non permessa: la puoi consentire dalle impostazioni del browser.' : 'Posizione spenta per questo viaggio.';
   const tgt = gpsTarget(s, phase(s, now), now);
-  if (!tgt) return 'Posizione in pausa: a bordo e con l\'app chiusa non serve (bastano orari in tempo reale e notifiche). Si riaccende a piedi verso la fermata, prima di scendere e per pochi minuti dopo salita e discesa.';
+  if (!tgt) return 'Posizione in pausa: a bordo e con l\'app chiusa non serve. Si riaccende a piedi verso la fermata, prima di scendere e per pochi minuti dopo salita e discesa.';
   if (gpsId == null) return `Posizione: si accende ${tgt.why} quando il permesso è concesso.`;
   if (!gpsFix || now - gpsFix.at > 60e3) return `Posizione accesa ${tgt.why}: cerco il segnale…`;
   if (!Number.isFinite(tgt.stop.lat)) return `Posizione accesa ${tgt.why}.`;
+  if(!Number.isFinite(gpsFix.acc)||gpsFix.acc>100||gpsFix.acc<=0)return 'Posizione imprecisa: attendo un rilevamento migliore.';
   const d = Math.round(distM(gpsFix, tgt.stop) / 10) * 10;
   return d <= Math.max(60, gpsFix.acc) ? `Sei a ${tgt.stop.name}.` : `Sei a circa ${d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' km' : d + ' m'} da ${tgt.stop.name}.`;
 }
 export const gpsOn = () => gpsId != null;
 // v34: posizione del viaggio recente e precisa (per «Ricalcola da qui» quando la mappa non ha la tua posizione), altrimenti null
-export const lastFix = (now = Date.now()) => (gpsFix && now - gpsFix.at <= 90e3 && gpsFix.acc <= 100 ? { lat: gpsFix.lat, lng: gpsFix.lon } : null);
+export function validFix(f, now=Date.now()) {
+  return !!f && Number.isFinite(f.lat) && Number.isFinite(f.lng) && Number.isFinite(f.accuracy) && f.accuracy>0 && f.accuracy<=100 && Number.isFinite(f.at) && now-f.at>=0 && now-f.at<=60000;
+}
+export function bestFix(fixes, now=Date.now()) {
+  return fixes.filter(f=>validFix(f,now)).sort((a,b)=>b.at-a.at||a.accuracy-b.accuracy)[0]||null;
+}
+export const lastFix = (now=Date.now()) => {
+  const f=gpsWanted() && gpsPerm!=='denied' && gpsFix ? {lat:gpsFix.lat,lng:gpsFix.lon,accuracy:gpsFix.acc,at:gpsFix.at}:null;
+  return validFix(f,now)?f:null;
+};
+export const positionPermission = gpsPermState;
+export function requestFix(signal) {
+  return new Promise(resolve=>{
+    let done=false, timer;
+    const finish=r=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);resolve(r);};
+    const cancel=()=>finish({error:'annullata'});
+    if(signal?.aborted) return cancel();
+    if(!gpsSupported()) return finish({error:'non supportata'});
+    signal?.addEventListener('abort',cancel,{once:true});
+    timer=setTimeout(()=>finish({error:'tempo scaduto'}),12000);
+    try {navigator.geolocation.getCurrentPosition(p=>{
+      const f={lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy,at:p.timestamp};
+      finish(validFix(f)?{fix:f}:{error:'posizione imprecisa o non recente'});
+    },e=>finish({error:e.code===1?'permesso negato':e.code===3?'tempo scaduto':'segnale non disponibile'}),{enableHighAccuracy:true,maximumAge:0,timeout:11000});}
+    catch {finish({error:'posizione non disponibile'});}
+  });
+}
 
 // ---- aggiornamento in tempo reale della corsa che conta adesso ----
-function currentRide(now = Date.now()) {
-  if (!J) return null;
-  for (const r of rides(J)) if (now < (r.a.live ?? r.a.ms) - 30e3) return r;
-  return null;
-}
-async function refreshLive(force = false) {
-  if (!J || document.hidden) return;
-  if (!force && Date.now() - liveT < LIVE_MS * (1 + Math.min(liveErr, 4))) return;     // con errori: si rallenta
-  const r = currentRide(); if (!r) return;
-  if (r.da.ms - Date.now() > 90 * 60e3) return;                     // troppo presto: niente tempo reale
-  liveT = Date.now();
+let liveBusy=false, notificationHealth='ok', healthAt=0;
+async function checkNotificationHealth(){if(!J||Date.now()-healthAt<30000)return;healthAt=Date.now();const j=J;const h=await Notify.health().catch(()=> 'perso');if(J===j&&h!==notificationHealth){notificationHealth=h;emit();}}
+async function refreshLive(force=false) {
+  if(!J||document.hidden||liveBusy)return;
+  if(!force&&Date.now()-liveT<LIVE_MS*(1+Math.min(liveErr,4)))return;
+  const j=J, now=Date.now(), R=rides(j), relevant=R.filter(r=>!r.passed||r.choice==='still'||now-expected(r.a)<DISCESA_MS).filter(r=>r.da.ms-now<=90*60e3);
+  if(!relevant.length)return;
+  liveBusy=true; liveT=now;
   try {
-    const d = await api(`/api/trip?id=${encodeURIComponent(r.src + ':' + r.trip)}&lite=1`);
-    if (!J || d?.error) throw new Error(d?.error || '');
-    liveErr = 0;
-    const st = Array.isArray(d.stops) ? d.stops : [];
-    const pick = (x, k) => (r.pos && st[r.pos[k]]?.id === x.id ? st[r.pos[k]] : st.find(y => y.id === x.id));
-    for (const [x, k] of [[r.da, 0], [r.a, 1]]) { const y = pick(x, k); x.live = y && Number.isFinite(y.expMs) && y.state !== 'passed' ? y.expMs : (y?.state === 'passed' ? x.live ?? null : null); }
-    r.cancel = !!d.cancelled;
-    writeJ(); emit();
-  } catch { liveErr++; }
+    let bad=false;
+    for(const r of relevant) {
+      try {
+        const d=await api('/api/trip?id='+encodeURIComponent(r.src+':'+r.trip)+'&lite=1');
+        if(J!==j)return;
+        if(!d||d.error)throw Error('dato non disponibile');
+        const st=Array.isArray(d.stops)?d.stops:[], pick=(x,k)=>r.pos&&st[r.pos[k]]?.id===x.id?st[r.pos[k]]:st.find(y=>y.id===x.id);
+        const dateMatches=r.serviceDay&&d.serviceDate?r.serviceDay===d.serviceDate:Math.abs(Date.now()-r.da.ms)<18*3600e3;
+        const sourceFresh=dateMatches&&d.live!==false&&d.detected!==false&&Number.isFinite(d.sourceAt)&&Date.now()-d.sourceAt<=FRESH_MS&&d.sourceAt<=Date.now()+60e3;
+        if(sourceFresh&&d.cancelled)r.cancel=true;
+        const fresh=sourceFresh&&!d.stale;
+        if(fresh) {
+          r.cancel=!!d.cancelled||!!pick(r.da,0)?.skipped||!!pick(r.a,1)?.skipped;
+          for(const [x,k] of [[r.da,0],[r.a,1]]) {
+            const y=pick(x,k);
+            if(r.passed)continue;
+            if(y?.state!=='passed'&&Number.isFinite(y?.expMs)) { x.live=y.expMs;x.liveAt=d.sourceAt; }
+            else if(y?.state==='passed'&&Number.isFinite(y.actualMs)) {x.live=y.actualMs;x.liveAt=d.sourceAt;}
+          }
+          const dest=pick(r.a,1);r.reportPassed=dest?.state==='passed'; const next=st.find((x,k)=>k>(r.pos?.[1]??st.indexOf(dest))&&x.state!=='passed'&&!x.skipped&&Number.isFinite(x.expMs)&&x.expMs>Date.now());
+          r.nextStop=next?{id:next.id,name:next.name}:null;r.nextStopAt=next?.expMs??null;r.nextStopSourceAt=next?d.sourceAt:null;
+        } else {
+          // L'assenza del feed non annulla un ritardo o una soppressione già osservati.
+          r.reportPassed=false; r.nextStop=null;r.nextStopAt=null;
+          for(const x of [r.da,r.a])if(!r.passed&&Number.isFinite(x.live))x.liveAt=null;
+        }
+      } catch {bad=true; r.reportPassed=false; r.nextStop=null;r.nextStopAt=null;for(const x of [r.da,r.a])if(!r.passed&&Number.isFinite(x.live))x.liveAt=null;}
+    }
+    if(J===j){liveErr=bad?liveErr+1:0;advance(j,Date.now());writeJ();emit();}
+  } finally {liveBusy=false;}
 }
-
 function tick() {
-  if (!J) { gpsStop(); return stopTimers(); }
-  if (Date.now() > J.arriveMs + END_AFTER) { end(true); return; }
-  gpsSync(); emit(); refreshLive();
+  if(!J){gpsStop();return stopTimers();}
+  const now=Date.now();
+  // Prima si aggiorna la previsione; la chiusura usa l'ultimo arrivo e non quello iniziale.
+  advance(J,now); writeJ();
+  if(canAutoEnd(J,now)&&!liveBusy){end(true);return;}
+  gpsSync();emit();refreshLive();checkNotificationHealth();
 }
 function startTimers() { stopTimers(); if (J && !document.hidden) tickT = setInterval(tick, TICK_MS); }
 function stopTimers() { clearInterval(tickT); tickT = null; }
 document.addEventListener('visibilitychange', () => {
   if (!J) return;
   if (document.hidden) { stopTimers(); gpsStop(); return; }         // in secondo piano lavorano le notifiche: nessun timer, nessuna richiesta, niente GPS
-  tick(); startTimers(); acquire(); refreshLive(true);
+  startTimers(); acquire(); refreshLive(true); gpsSync(); checkNotificationHealth(); emit();
 });
 // schermo acceso non concesso (alcuni browser lo danno solo dopo un tocco): si riprova al primo tocco sulla pagina
 document.addEventListener('pointerdown', () => { if (J && !lock && lockWanted()) acquire(); }, { passive: true, capture: true });
@@ -427,38 +523,44 @@ if (J) { startTimers(); setTimeout(() => { acquire(); refreshLive(true); emit();
 // ---- SCHERMATA «IN VIAGGIO» ----
 function stepsHtml(s, ph, now) {
   const out = [];
-  out.push(`<li class="vg-s${now >= s.leaveMs ? ' done' : ''}"><span class="vg-st">${esc(s.parti)}</span><span>Partenza · ${esc(fromLabel(s))}</span></li>`);
+  const p=prediction(s,now), display=(x)=>esc(romeHm(expected(x)))+' <small class="vg-live">'+esc(timeSource(x,now))+(expected(x)!==x.ms?' · da '+romeHm(x.ms):'')+'</small>';
+  out.push(`<li class="vg-s${now >= p.leave ? ' done' : ''}"><span class="vg-st">${esc(romeHm(p.leave))}</span><span>Partenza · ${esc(fromLabel(s))}</span></li>`);
   let k = 0;
   for (const l of s.legs) {
     if (l.t === 'w') { out.push(`<li class="vg-s walk"><span class="vg-st">${icon('walk', 'sm')}</span><span>${esc(walkTxt(l.min))}${l.to ? ' fino a ' + esc(l.to) : ''}</span></li>`); continue; }
-    const doneDep = ph.idx > k || (ph.idx === k && (ph.kind === 'bordo' || ph.kind === 'scendi')), doneArr = ph.idx > k, cur = ph.idx === k;
-    const dl = l.da.live && Math.abs(l.da.live - l.da.ms) >= 60e3 ? ` <small class="vg-live">${romeHm(l.da.live)}</small>` : '';
-    const al = l.a.live && Math.abs(l.a.live - l.a.ms) >= 60e3 ? ` <small class="vg-live">${romeHm(l.a.live)}</small>` : '';
-    out.push(`<li class="vg-s ride${doneDep ? ' done' : ''}${cur && !doneDep ? ' cur' : ''}"><span class="vg-st">${esc(l.da.hm || romeHm(l.da.ms))}${dl}</span><span>${badge(l.line, l.color, l.src)} <b>${esc(l.da.name)}</b>${l.hs ? `<small> direzione ${esc(l.hs)}</small>` : ''}</span></li>`);
-    out.push(`<li class="vg-s off${doneArr ? ' done' : ''}${cur && doneDep ? ' cur' : ''}"><span class="vg-st">${esc(l.a.hm || romeHm(l.a.ms))}${al}</span><span>Scendi a <b>${esc(l.a.name)}</b><small> · ${l.n} ${l.n === 1 ? 'fermata' : 'fermate'}</small></span></li>`);
+    const doneDep = l.passed || l.choice === 'boarded' || l.choice === 'still', doneArr = !!l.passed, cur = ph.idx === k;
+    
+    out.push(`<li class="vg-s ride${doneDep ? ' done' : ''}${cur && !doneDep ? ' cur' : ''}"><span class="vg-st">${display(l.da)}</span><span>${badge(l.line, l.color, l.src)} <b>${esc(l.da.name)}</b>${l.hs ? `<small> direzione ${esc(l.hs)}</small>` : ''}</span></li>`);
+    out.push(`<li class="vg-s off${doneArr ? ' done' : ''}${cur && doneDep ? ' cur' : ''}"><span class="vg-st">${display(l.a)}</span><span>Scendi a <b>${esc(l.a.name)}</b><small> · ${l.n} ${l.n === 1 ? 'fermata' : 'fermate'}</small></span></li>`);
     k++;
   }
-  out.push(`<li class="vg-s end${ph.kind === 'fine' ? ' done' : ''}"><span class="vg-st">${esc(s.arrivi)}</span><span>Arrivo · ${esc(toLabel(s))}</span></li>`);
+  out.push(`<li class="vg-s end${ph.kind === 'fine' ? ' done' : ''}"><span class="vg-st">${p.problem?'Da ricalcolare':p.pending?'Da confermare':esc(romeHm(p.arrive))}</span><span>Arrivo · ${esc(toLabel(s))}${p.problem||p.pending?'':` <small>${esc(p.source)}${p.uncertain?' · dati non aggiornati':''}${p.arrive!==s.arriveMs?' · iniziale '+esc(s.arrivi):''}</small>`}</span></li>`);
   return out.join('');
 }
 // come arrivano gli aggiornamenti con lo schermo spento o l'app chiusa (il browser ferma la pagina: lavora il server)
-const bgTxt = s => (s.mode === 'push'
+const pushAvailable = s => s.mode==='push'&&notificationHealth==='ok'&&typeof Notification!=='undefined'&&Notification.permission==='granted'&&Notify.ofJourney(s.viaggio).some(w=>w.mode==='push');
+const bgTxt = s => (pushAvailable(s)
   ? 'Con lo schermo spento o l\'app chiusa il telefono ferma l\'app: «esci», «cambio», «scendi», corse soppresse e ritardi arrivano come notifiche dal server. Quando la riapri si aggiorna subito.'
   : 'Senza notifiche, con lo schermo spento o l\'app chiusa non ricevi avvisi: tieni l\'app aperta. Quando la riapri si aggiorna subito.');
 const PH_IC = { esci: 'walk', sali: 'clock', cambio: 'swap', bordo: 'next', scendi: 'pin', piedi: 'walk', fine: 'check' };
 export function viewHtml(now = Date.now()) {
   const s = J; if (!s) return '';
-  const ph = phase(s, now), gw = gpsOn() ? gpsWarn(s, gpsHist, now) : null;
-  const lockTxt = !lockSupported() ? 'Questo browser non permette di tenere acceso lo schermo: le notifiche ti avvisano comunque.'
-    : lockWanted() ? (lock ? 'Schermo tenuto acceso finché l\'app è davanti.' : 'Il browser per ora non lo concede: riprovo al prossimo tocco. Le notifiche ti avvisano comunque.') : 'Lo schermo si spegne come al solito.';
-  return `<div class="vg" data-ph="${esc(ph.key)}" data-gw="${esc(gw || '')}">`
+  const ph=phase(s,now), warning=gpsOn()?gpsWarn(s,gpsHist,now):null,r=rides(s)[ph.idx], gw=warning?.startsWith('Sei ancora a ')?null:warning, question=r&&!r.cancel&&!r.passed&&((r.asked&&now>=expected(r.da))||r.choice==='waiting'||['bordo','scendi'].includes(ph.kind)&&!r.choice);
+  const controls = question ? (r.asked ? `<div class="vg-boarding" role="group" aria-label="Conferma salita"><b>Sei salito sulla linea ${esc(r.line)}?</b><div class="vg-acts"><button type="button" class="btn" data-vg-choice="boarded" data-idx="${ph.idx}">Sì, sono a bordo</button><button type="button" class="btn" data-vg-choice="waiting" data-idx="${ph.idx}">Sto ancora aspettando</button><button type="button" class="btn" data-vg-choice="missed" data-idx="${ph.idx}">Ho perso il mezzo</button></div></div>` : `<button type="button" class="btn" data-vg-choice="ask" data-idx="${ph.idx}">${r.choice==='waiting'?'Aggiorna stato salita':'Conferma salita'}</button>`) : '';
+  const walking=ph.kind==='piedi'&&!s.walkStarted?`<button type="button" class="btn" data-vg-choice="walking" data-idx="${ph.idx}">Ho iniziato a camminare</button>`:'';
+  const alight=r?.choice==='boarded'&&ph.kind==='scendi'?`<div class="vg-acts"><button type="button" class="btn" data-vg-choice="alighted" data-idx="${ph.idx}">Sono sceso</button>${now>=expected(r.a)?`<button type="button" class="btn" data-vg-choice="still" data-idx="${ph.idx}">Sono ancora a bordo</button>`:''}</div>`:'';
+  const sig=JSON.stringify([ph.key,ph.title,ph.when,ph.sub,ph.warn,gw,stepsHtml(s,ph,now),controls,alight,walking,s.notif,s.mode,notificationHealth,pushAvailable(s),gpsWanted(),lockWanted(),lockOn()]);
+  const lockTxt = !lockSupported() ? 'Questo browser non permette di tenere acceso lo schermo.'
+    : lockWanted() ? (lock ? 'Schermo tenuto acceso finché l\'app è davanti.' : 'Il browser per ora non lo concede: riprovo al prossimo tocco.') : 'Lo schermo si spegne come al solito.';
+  return `<div class="vg" data-ph="${esc(ph.key)}" data-gw="${esc(gw || '')}" data-sig="${esc(sig)}">`
     + `<p class="vg-route"><span class="vg-od">${icon('route', 'sm')}${esc(fromLabel(s))} ${icon('next', 'sm')} ${esc(toLabel(s))}</span></p>`
-    + `<div class="vg-now" data-kind="${ph.kind}" role="status" aria-live="polite"><span class="vg-ic">${icon(PH_IC[ph.kind] || 'next')}</span><div><b class="vg-t">${esc(ph.title)}</b>`
-    + `${ph.when ? `<span class="vg-c" data-when="${ph.when}">${esc(inTxt(ph.when, now))}</span>` : ''}<small class="vg-sub">${esc(ph.sub)}</small></div></div>`
+    + `<div class="vg-now" data-kind="${ph.kind}" ><span class="vg-ic">${icon(PH_IC[ph.kind] || 'next')}</span><div><div role="status" aria-live="polite"><b class="vg-t">${esc(ph.title)}</b>`
+    + `${ph.when ? `<span class="vg-c" data-when="${ph.when}">${esc(inTxt(ph.when, now))}</span>` : ''}<small class="vg-sub">${esc(ph.sub)}</small></div>${controls}${alight}${walking}</div></div>`
     + (ph.warn ? `<p class="vg-warn">${icon('warn', 'sm')}<span>${esc(ph.warn)}</span></p>` : '')
     + (gw ? `<p class="vg-warn vg-gw" role="alert">${icon('locate', 'sm')}<span>${esc(gw)}</span></p>` : '')
+    + (gw && gw.includes('se non sei sceso') && !(r?.choice==='boarded'&&ph.kind==='scendi') ? `<div class="vg-acts"><button type="button" class="btn" data-vg-choice="still" data-idx="${checkRide(s,now)?.k}">Sono ancora a bordo</button></div>` : '')
     + `<ol class="vg-steps">${stepsHtml(s, ph, now)}</ol>`
-    + `<p class="vg-note">${icon('bell', 'sm')}<span>${esc(s.notif || 'Attivo gli avvisi…')}${s.mode === 'push' && /android/i.test(navigator.userAgent) ? ' Se arrivano in ritardo, togli il browser dalle app in sospensione nelle impostazioni della batteria.' : ''}</span></p>`
+    + `<p class="vg-note">${icon('bell', 'sm')}<span>${esc(s.mode==='push'&&!pushAvailable(s)?'Notifiche in secondo piano non disponibili. Segui le indicazioni nell’app aperta.':s.notif || 'Attivo gli avvisi…')}${pushAvailable(s) && /android/i.test(navigator.userAgent) ? ' Se arrivano in ritardo, togli il browser dalle app in sospensione nelle impostazioni della batteria.' : ''}</span></p>`
     + (gpsSupported() ? `<p class="vg-gps">${icon('locate', 'sm')}<span class="vg-gpst">${esc(gpsLine(s, now))}</span></p>` : '')
     + `<p class="vg-gps">${icon('info', 'sm')}<span>${esc(bgTxt(s))}</span></p>`
     + (gpsSupported() ? `<label class="vg-lock"><input type="checkbox" class="vg-gpscb"${gpsWanted() ? ' checked' : ''}><span><b>Usa la posizione durante il viaggio</b><small>A piedi verso la fermata, nei cambi a piedi, prima di scendere e per pochi minuti dopo salita e discesa (per accorgersi di un mezzo perso o di una discesa mancata); resta sul telefono.</small></span></label>` : '')
@@ -470,7 +572,8 @@ export function viewHtml(now = Date.now()) {
 export function updateView(root, now = Date.now()) {
   const v = root.querySelector('.vg'); if (!v || !J) return false;
   const ph = phase(J, now); if (v.dataset.ph !== ph.key) return false;
-  if ((v.dataset.gw || '') !== ((gpsOn() ? gpsWarn(J, gpsHist, now) : null) || '')) return false;   // avviso dalla posizione comparso o sparito
+  const tmp=document.createElement('template');tmp.innerHTML=viewHtml(now);
+  if(v.dataset.sig!==tmp.content.firstElementChild?.dataset.sig)return false;   // avviso dalla posizione comparso o sparito
   const c = v.querySelector('.vg-c'); if (c && ph.when) c.textContent = inTxt(ph.when, now);
   const g = v.querySelector('.vg-gpst'); if (g) g.textContent = gpsLine(J, now);
   return true;

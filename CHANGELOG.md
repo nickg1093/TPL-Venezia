@@ -1,3 +1,8 @@
+# v34.3 — In viaggio (candidata)
+
+- Previsione unica, stime iniziali, durate pedonali in secondi, conferma salita e ricalcolo con GPS verificato e annullabile.
+- Collaudo fisico da effettuare; nessuna modifica all’archivio avvisi.
+
 # Novità di Venezia TPL live
 
 Riepilogo per versione delle modifiche che contano per chi usa o mantiene l'app. I dettagli tecnici sono in `README.md` §12; lo storico per

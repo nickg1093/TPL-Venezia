@@ -32,8 +32,8 @@ export function createLocator({ button, notify, onFix, onState, centerOn }) {
     stopWatch();
     const opts = lowAcc ? { enableHighAccuracy: false, maximumAge: 30000, timeout: 30000 } : { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 };
     watchId = navigator.geolocation.watchPosition(pos => {
-      const c = pos.coords; if (!Number.isFinite(c.latitude) || !Number.isFinite(c.longitude)) return;
-      last = { lat: c.latitude, lng: c.longitude, accuracy: Math.max(0, c.accuracy || 0) };
+      const c = pos.coords; if (state === 'off' || watchId == null || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude)) return;
+      last = { lat: c.latitude, lng: c.longitude, accuracy: c.accuracy, at: pos.timestamp };
       const first = firstFix; firstFix = false;
       if (state === 'wait') set('on');
       onFix?.({ ...last, first, follow: state === 'follow' });

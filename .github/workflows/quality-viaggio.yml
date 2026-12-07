@@ -1,0 +1,74 @@
+name: Verifica viaggio guidato
+on:
+  push:
+    branches: ['work/viaggio-affidabile', 'main']
+    paths: ['public/js/viaggio.js', 'public/js/percorso.js', 'public/js/locate.js', 'public/js/app.js', 'public/css/app.css', 'live.js', 'percorso.js', 'server.js', 'tests/**', '.github/workflows/quality-viaggio.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regressioni:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [normal, large]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - name: Simulazione con orologio e GPS
+        run: |
+          AVVISI_ARCHIVIO=0 DATI_CDN=0 MAREA_ARCHIVIO=0 TRUST_PROXY=1 PORT=3111 node -r ./tests/fakefeed.js server.js > /tmp/viaggio-server.log 2>&1 &
+          for i in $(seq 1 90); do curl -fsS http://localhost:3111/api/about && break; sleep 2; done
+          if [ '${{ matrix.profile }}' = 'large' ]; then export TESTO=1.3; fi
+          python tests/ui/viaggio-affidabile.py http://localhost:3111 /tmp/viaggio-ui
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: viaggio-affidabile-screenshot-${{ matrix.profile }}
+          path: |
+            /tmp/viaggio-ui
+            /tmp/viaggio-server.log
+  regressione-interfaccia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - name: Collaudo preesistente viaggio e GPS
+        run: |
+          AVVISI_ARCHIVIO=0 DATI_CDN=0 MAREA_ARCHIVIO=0 TRUST_PROXY=1 PORT=3111 node -r ./tests/fakefeed.js server.js > /tmp/viaggio-legacy.log 2>&1 &
+          for i in $(seq 1 90); do curl -fsS http://localhost:3111/api/about && break; sleep 2; done
+          python tests/ui/viaggio.py http://localhost:3111 /tmp/viaggio-legacy
+          python tests/ui/viaggio-gps.py http://localhost:3111 /tmp/viaggio-legacy
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: viaggio-regressione-screenshot
+          path: |
+            /tmp/viaggio-legacy
+            /tmp/viaggio-legacy.log

@@ -1383,3 +1383,6 @@ body.busy #panel:not([hidden])::before,body.busy .dock::before{content:"";positi
 .pp-incerto{display:flex;gap:6px;align-items:flex-start;margin:6px 0 2px;font-size:var(--fs-xs);line-height:1.4;color:var(--muted)}
 .pp-incerto .ic{flex:none;margin-top:1px}
 .vg-sosp{margin:8px 0}
+
+/* Viaggio: scelte inline nel riquadro esistente, anche con testo grande. */
+.vg-boarding{margin-top:8px;min-width:0}.vg-boarding>.vg-acts,.vg-request>.vg-acts,.vg-now>div>.vg-acts{grid-template-columns:minmax(0,1fr)}.vg-boarding .btn,.vg-request .btn,.vg-now>div>.btn,.vg-return{min-height:44px;white-space:normal;overflow-wrap:anywhere;line-height:1.25}.vg-now>div>.btn,.vg-return{padding:8px 12px}.vg-now>div>.btn:focus-visible,.vg-return:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.vg-st{overflow-wrap:anywhere}.vg-live{font-size:var(--fs-xs);font-weight:600}.vg-request{overflow-wrap:anywhere}.vg-request p{margin:6px 0}.vg-request .vg-acts .btn{min-width:0}
