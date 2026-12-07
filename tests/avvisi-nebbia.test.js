@@ -18,7 +18,8 @@ test('Piano Nebbia: messaggi ripetuti, ripristino esplicito, scadenza e distanze
   assert.deepEqual(fog.tracking([first, update, closed], now), { active: null, closedAt: closed.pubMs });
   assert.equal(fog.tracking([first], now + 6 * 3600000).active, null);
   assert.equal(fog.messageType('Fermata spostata 150 metri più avanti'), null);
-  assert.equal(fog.messageType('100 m'), 'active');
+  assert.equal(fog.messageType('100 m'), null, 'una misura isolata non apre un episodio');
+  assert.equal(fog.messageType('100 m', { inEpisode: true }), 'active', 'misura isolata in un episodio già accertato');
 });
 
 test('Piano ACTV: soglia cumulativa, linee regolari escluse, misure vecchie e assenti', () => {

@@ -1,0 +1,96 @@
+name: Verifica avvisi e produzione
+on:
+  push:
+    branches: ['work/avvisi-archivio-validita']
+  pull_request:
+    paths: ['avvisi*.js', 'tests/avvisi*', 'server.js', 'public/js/avvisi.js', '.github/workflows/quality-avvisi.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regressioni:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/avvisi*.test.js tests/percorso*.test.js tests/gtfs-date-cache.test.js
+      - run: npm test
+  produzione-sola-lettura:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - name: API e schermata reale (senza modifiche alla produzione)
+        run: |
+          mkdir -p audit-live
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          import json, urllib.request
+          base = 'https://veneziatpl.onrender.com'
+          for path, file in [('/api/about', 'about'), ('/api/avvisi', 'avvisi')]:
+              with urllib.request.urlopen(base+path, timeout=100) as r:
+                  d=json.load(r)
+              with open('audit-live/'+file+'.json','w',encoding='utf-8') as f:
+                  json.dump(d,f,ensure_ascii=False,indent=2)
+              if file=='about': print(d)
+              else:
+                  for a in d.get('items', []):
+                      print(a.get('title'), a.get('state'), a.get('from'), a.get('to'), a.get('giorni'), a.get('fog'))
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              page=browser.new_page(viewport={'width':390,'height':844}, has_touch=True, timezone_id='Europe/Rome')
+              page.goto(base, wait_until='domcontentloaded', timeout=100000)
+              page.locator('#avvisi-btn').click(timeout=25000)
+              page.locator('#avvisi-body').wait_for(state='visible',timeout=20000)
+              page.wait_for_timeout(3000)
+              page.screenshot(path='audit-live/avvisi-mobile.png')
+              with open('audit-live/avvisi-mobile.txt','w',encoding='utf-8') as f: f.write(page.locator('#avvisi-body').inner_text())
+              print(page.locator('#avvisi-body').inner_text())
+              browser.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit-live
+          path: audit-live
+  interfaccia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - name: PWA candidata su sei schermi, testo grande e finestre di validità
+        run: |
+          mkdir -p audit-ui
+          AVVISI_ARCHIVIO=0 DATI_CDN=0 MAREA_ARCHIVIO=0 TRUST_PROXY=1 PORT=3111 node -r ./tests/fakefeed.js server.js > audit-ui/server.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            if curl -fsS http://localhost:3111/healthz >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:3111/healthz
+          python tests/ui/avvisi-date.py http://localhost:3111 audit-ui/avvisi-date
+          python tests/ui/run.py http://localhost:3111 audit-ui/schermi
+          TESTO=1.3 python tests/ui/run.py http://localhost:3111 audit-ui/testo-grande
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit-ui-candidata
+          path: audit-ui

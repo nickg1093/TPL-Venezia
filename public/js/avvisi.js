@@ -9,7 +9,7 @@ const byStop = new Map(), byLine = new Map();                      // fermata "s
 
 const now = () => Date.now();
 // giorni: avviso valido solo in giorni separati («mercoledì 18 e 25 novembre»): [[inizio, fine], …]; tra un giorno e l'altro non è in corso
-const okGiorni = g => Array.isArray(g) && g.length >= 2 && g.length <= 40 && g.every(x => Array.isArray(x) && Number.isFinite(x[0]) && Number.isFinite(x[1]));
+const okGiorni = g => Array.isArray(g) && g.length >= 2 && g.length <= 366 && g.every(x => Array.isArray(x) && Number.isFinite(x[0]) && Number.isFinite(x[1]) && x[1] > x[0]);
 const overlaps = (a, x, y) => (okGiorni(a.giorni) ? a.giorni.some(([p, q]) => p <= y && q >= x) : a.from <= y && a.to >= x);
 // sciopero (v33.3): «in corso» dall'inizio alle 05:00 del giorno dopo (prime corse del mattino), come lo espone il server
 const okSc = a => a.sciopero && Number.isFinite(a.sciopero.inizio) && Number.isFinite(a.sciopero.fino) && Number.isFinite(a.sciopero.da);
@@ -21,7 +21,7 @@ const hmOf = ms => { const d = romeP(ms); return `${d.h}:${two(d.mi)}`; };
 const dayOf = ms => new Date(ms).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/Rome' });
 const midnight = ms => { const d = romeP(ms); return d.h === 0 && d.mi === 0; };
 const endOfDay = ms => { const d = romeP(ms); return d.h === 23 && d.mi === 59; };
-const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+const sameDay = (a, b) => romeP(a).iso === romeP(b).iso;
 const fmt = ms => `${dayOf(ms)}, ${hmOf(ms)}`;
 const safeUrl = u => (/^https:\/\/(actv\.avmspa\.it|avm\.avmspa\.it|t\.me|telegram\.me)\//.test(u) ? u : null);
 const SRC = { actv: 'ACTV', telegram: 'Telegram', both: 'ACTV · Telegram', auto: 'Calcolato dal livello di marea' };
@@ -37,9 +37,9 @@ function validity(a) {
   if (a.untilEnd) return `${midnight(a.from) ? dayOf(a.from) : `${dayOf(a.from)} dalle ${hmOf(a.from)}`} fino al termine${up}`;
   if (okSc(a)) return `${dayOf(a.sciopero.inizio)}${sameDay(a.sciopero.inizio, a.sciopero.fine) ? '' : ` – ${dayOf(a.sciopero.fine)}`} · effetti fino alle ${hmOf(a.sciopero.fino)} del giorno dopo${up}`;
   if (okGiorni(a.giorni)) {                                          // «mer 18 e mer 25 nov, 9:00–17:00»
-    const g = a.giorni, ds = g.map(([p]) => dayOf(p)), list = ds.length > 1 ? `${ds.slice(0, -1).join(', ')} e ${ds[ds.length - 1]}` : ds[0];
+    const g = a.giorni, ds = g.map(([p]) => dayOf(p)), list = ds.length > 14 ? `${ds.length} fasce tra ${ds[0]} e ${ds[ds.length - 1]}` : ds.length > 1 ? `${ds.slice(0, -1).join(', ')} e ${ds[ds.length - 1]}` : ds[0];
     const [p0, q0] = g[0], same = g.every(([p, q]) => hmOf(p) === hmOf(p0) && hmOf(q) === hmOf(q0));
-    return same && !(midnight(p0) && endOfDay(q0)) ? `${list}, ${hmOf(p0)}–${hmOf(q0)}${up}` : `${list}${up}`;
+    return same && !(midnight(p0) && endOfDay(q0)) ? `${list}, ${hmOf(p0)}–${hmOf(q0)}${sameDay(p0, q0) ? '' : ' del giorno seguente'}${up}` : `${list}${up}`;
   }
   if (sameDay(a.from, a.to)) return midnight(a.from) && endOfDay(a.to) ? `${dayOf(a.from)}${up}` : `${dayOf(a.from)}, ${hmOf(a.from)}–${hmOf(a.to)}${up}`;
   return `Dal ${f} al ${t}${up}`;

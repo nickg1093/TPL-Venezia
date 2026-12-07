@@ -139,7 +139,8 @@ function findDates(text, pubMs, ctx = null) {
   for (const dt of out) {                                         // ruolo e orari vicini
     const before = t.slice(Math.max(0, dt.idx - 48), dt.idx), after = t.slice(dt.end, dt.end + 64);
     let m;
-    if ((m = new RegExp(`(?:\\bdalle|\\bdall'|a partire dalle)\\s*(?:ore\\s*)?${TM}\\s*(?:alle|-|–|fino alle|sino alle)\\s*(?:ore\\s*)?${TM}\\s*(?:di|del|della|dello)\\s*(?:${WD}\\s*)?$`).exec(before))) { dt.s = tsec(m[1], m[2]); dt.e = tsec(m[3], m[4]); }   // "dalle 6.30 alle 22.30 di domenica 8 novembre": fascia di quel giorno
+    if ((m = /\b(?:dalle|dall'|a partire dalle)\s*(?:ore\s*)?(\d{1,2})(?:[.:](\d{2}))?\s*(?:(?:fino|sino)\s+)?(?:a fine servizi?|al termine (?:dei servizi|del servizio|della giornata))\s*(?:di|del|della)\s*(?:(?:lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica)\s*)?$/.exec(before))) { dt.s = tsec(m[1], m[2]); dt.role = 'from'; }  // «dalle 08:00 a fine servizi di sabato 28»: inizia sabato, non alla pubblicazione
+    else if ((m = new RegExp(`(?:\\bdalle|\\bdall'|a partire dalle)\\s*(?:ore\\s*)?${TM}\\s*(?:alle|-|–|fino alle|sino alle)\\s*(?:ore\\s*)?${TM}\\s*(?:di|del|della|dello)\\s*(?:${WD}\\s*)?$`).exec(before))) { dt.s = tsec(m[1], m[2]); dt.e = tsec(m[3], m[4]); }   // "dalle 6.30 alle 22.30 di domenica 8 novembre": fascia di quel giorno
     else if ((m = new RegExp(`\\b(?:fino alle|sino alle|alle)\\s*(?:ore\\s*)?${TM}\\s*(?:di|del|della|dello)\\s*(?:${WD}\\s*)?$`).exec(before))) { dt.e = tsec(m[1], m[2]); dt.role = 'to'; }   // "fino alle 6 di lunedì 2 novembre"
     else if ((m = new RegExp(`(?:\\bdalle|\\bdall'|a partire dalle|\\bore)\\s*(?:ore\\s*)?${TM}\\s*(?:di|del|della|dello)?\\s*(?:${WD}\\s*)?$`).exec(before))) dt.s = tsec(m[1], m[2]);   // "dalle ore 8.30 di venerdì 30 ottobre"
     if ((m = new RegExp(`^\\s*(?:\\d{4})?\\s*,?\\s*(?:\\(?${WD}\\)?\\s*,?\\s*)?(?:dalle ore|dalle|a partire dalle|dall'|alle ore|ore|alle)\\s*(?:ore\\s*)?${TM}(?:\\s*(?:alle|-|–|fino alle)\\s*(?:ore\\s*)?${TM})?`).exec(after))) {
@@ -155,6 +156,45 @@ function findDates(text, pubMs, ctx = null) {
 //  · senza date: dalla pubblicazione (o dall'orario indicato oggi), durata breve per Telegram (2 h per guasti/ritardi, 6 h altrimenti), media per il sito;
 //  · "dal X" senza fine e "fino a nuova comunicazione": vale a lungo (open);  "fino al termine della manifestazione": fino a fine giornata (untilEnd);
 //  · più fasce orarie nello stesso giorno (es. sciopero con fasce garantite): giornata intera.
+// Fasce notturne: il termine appartiene al giorno civile successivo.
+// Con un elenco o una ricorrenza esplicita, non si riempiono i vuoti tra le fasce.
+function overnightValidity(text, pubMs, ctx, dates, slots) {
+  if (slots.length !== 1 || !dates.length) return null;
+  const s = tsec(slots[0][1], slots[0][2]), e = tsec(slots[0][3], slots[0][4]);
+  if (s == null || e == null || e >= s) return null;
+  const normalized = noAccents(text.toLowerCase());
+  const repeated = /\b(?:giorn[oi]\s+successiv[oaie]|ogni\s+(?:notte|sera|giorno)|ciascun[oa]?\s+giorno|giornalier\w*|tutte le notti)\b/.test(normalized);
+  const except = /\b(?:ad eccezione di|a eccezione di|eccetto|tranne|esclus[oi])\s+(?:i giorni\s+)?([^\n.;]+)/.exec(normalized);
+  const primary = except ? findDates(text.slice(0, except.index), pubMs, ctx) : dates;
+  if (!primary.length) return null;
+  // La fascia deve descrivere il periodo, non un'istruzione accessoria più
+  // avanti nel testo (es. pagamento della sosta al Park Candiani).
+  const slot = slots[0], start = slot.index, end = start + slot[0].length;
+  const near = primary.some(d => {
+    const gap = d.end <= start ? text.slice(d.end, start) : d.idx >= end ? text.slice(end, d.idx) : '';
+    return gap.length <= 96 && !/[.!?](?:\s|$)|\n\s*\n/.test(gap);
+  });
+  if (!near) return null;
+  const num = d => Date.UTC(d.y, d.m - 1, d.d) / DAY;
+  const expand = ds => [...new Set(ds.flatMap(d => d.grp ? d.grp.map(n => Date.UTC(d.y, d.m - 1, n) / DAY) : [num(d)]))].sort((a, b) => a - b);
+  let days = expand(primary);
+  const list = primary.every(d => d.lista || d.grp);
+  if (days.length > 1 && !list && !repeated) return null;
+  if (!list && repeated && days.length > 1) {
+    const span = days[days.length - 1] - days[0] + 1;
+    if (span > 366) return null;
+    const start = days[0]; days = Array.from({ length: span }, (_, i) => start + i);
+  }
+  if (except) {
+    const excluded = new Set(expand(findDates(except[1], pubMs, ctx)));
+    if (!excluded.size) return null;
+    days = days.filter(d => !excluded.has(d));
+  }
+  if (!days.length || days.length > 366) return null;
+  const at = (d, secs) => { const x = new Date(d * DAY); return romeMs(x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate(), secs); };
+  const giorni = days.map(d => [at(d, s), at(d + 1, e)]);
+  return { from: giorni[0][0], to: giorni[giorni.length - 1][1], open: false, dated: true, ...(giorni.length > 1 ? { giorni } : {}) };
+}
 const INCIDENT = /\b(guast\w*|incident\w*|rallentament\w*|ritard\w*|traffico|interruzion\w*|interrott\w*|bloccat\w*|avari\w*|soccorso|malore|code)\b/;
 function parseValidity(text, pubMs, kind = 'rss', ctx = null) {
   const t = noAccents(text.toLowerCase()), dates = findDates(text, pubMs, ctx);
@@ -176,17 +216,23 @@ function parseValidity(text, pubMs, kind = 'rss', ctx = null) {
     if (s != null && day + s * 1000 > pubMs - 3600e3) { const from = day + s * 1000; return { from, to: from + len, open: false, dated: true, untilEnd: untilEvent || undefined }; }
     return { from: pubMs, to: pubMs + len, open: false, dated: false };
   }
+  const overnight = overnightValidity(text, pubMs, ctx, dates, slots);
+  if (overnight) return overnight;
   if (slots.length > 1) for (const d of dates) { delete d.s; delete d.e; }      // più fasce: giornata intera
   const one = slots.length === 1 && (t.match(/\b\d{1,2}[.:]\d{2}\b/g) || []).length <= 2 ? slots[0] : null;
   const g0 = one ? tsec(one[1], one[2]) : null, g1 = one ? tsec(one[3], one[4]) : null;
   const key = d => d.y * 10000 + d.m * 100 + d.d, byKey = (a, b) => key(a) - key(b);
-  const froms = dates.filter(d => d.role !== 'to').sort(byKey), tos = dates.filter(d => d.role === 'to').sort(byKey), all = dates.slice().sort(byKey);
+  // A parità di giorno prevale l'ora esplicita sul titolo o sul sommario privo di ora.
+  const froms = dates.filter(d => d.role !== 'to').sort((a, b) => byKey(a, b) || (a.s ?? Infinity) - (b.s ?? Infinity));
+  const byEnd = (a, b) => byKey(a, b) || (a.e ?? -1) - (b.e ?? -1);
+  const tos = dates.filter(d => d.role === 'to').sort(byEnd), all = dates.slice().sort(byEnd);
   const first = froms[0] || null, last = tos.length ? tos[tos.length - 1] : all[all.length - 1];
   const from = first ? romeMs(first.y, first.m, first.d, first.s ?? g0 ?? 0) : pubMs;
   let to, open = false;
   const distinct = new Set(all.map(key)).size;
   if (tos.length) to = romeMs(last.y, last.m, last.d, last.e ?? (key(last) === key(first || last) ? g1 : null) ?? 86399);
-  else if (untilNotice || (first?.dal && !untilEvent && distinct === 1 && first.e == null && g1 == null)) { to = Math.max(from, romeMs(last.y, last.m, last.d, 0)) + OPEN_ENDED_MS; open = true; }
+  else if (untilNotice || (first && distinct === 1 && last.e == null && g1 == null &&
+    ((froms.some(d => key(d) === key(first) && d.dal) && !untilEvent) || /\b(?:fino|sino) al termine dei lavori\b/.test(t)))) { to = Math.max(from, romeMs(last.y, last.m, last.d, 0)) + OPEN_ENDED_MS; open = true; }
   else to = romeMs(last.y, last.m, last.d, last.e ?? g1 ?? 86399);
   if (untilEvent && !open && last.e == null && g1 == null) to = Math.max(to, from + 4 * 3600e3);   // evento senza ora di fine: almeno 4 ore (con l'ora di fine dichiarata vale quella: «alle 12:30 … e comunque fino al termine dei lavori»)
   if (to <= from) to = Math.max(romeMs(last.y, last.m, last.d, 86399), from + 3600e3);
@@ -206,7 +252,7 @@ function parseValidity(text, pubMs, kind = 'rss', ctx = null) {
   let giorni = lista ? lista.map(d => [romeMs(d.y, d.m, d.d, d.s ?? g0 ?? 0), romeMs(d.y, d.m, d.d, d.e ?? g1 ?? 86399)]).filter(([a, b]) => b > a) : null;
   const g = !lista && !open && all.length && all.every(d => d.grp && d.grp === all[0].grp) ? all[0] : null;
   if (g) { const s = first?.s ?? g0, e = last.e ?? g1; if (s != null && e != null && e > s) { giorni = g.grp.map(n => [romeMs(g.y, g.m, n, s), romeMs(g.y, g.m, n, e)]); to = giorni[giorni.length - 1][1]; } }
-  return { from, to, open, dated: true, untilEnd: (untilEvent && sameDayEnd && last.e == null && !tos.some(d => d.e != null)) || undefined, ...(giorni?.length >= 2 ? { giorni } : {}) };
+  return { from, to, open, dated: true, untilEnd: (!open && untilEvent && sameDayEnd && last.e == null && !tos.some(d => d.e != null)) || undefined, ...(giorni?.length >= 2 ? { giorni } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1243,7 +1289,9 @@ function build(now = Date.now(), { interni = false } = {}) {   // interni: solo 
   for (const it of items) {
     const strike = !it.drop && !it.resolved && it.dated && classify(it).effect === 'strike' ? strikeMeta(it) : null;
     if (it.drop || (strike ? strike.fino : it.to) < now - KEEP_EXPIRED_MS) continue;   // unito a un altro, sostituito, chiuso o scaduto (sciopero: fino alle 05:00 del giorno dopo)
-    const state = it.from <= now ? 'active' : it.from - now <= UPCOMING_MS ? 'upcoming' : null;
+    const state = it.giorni?.length
+      ? (it.giorni.some(([a, b]) => a <= now && now <= b) ? 'active' : it.giorni.some(([a]) => a > now && a - now <= UPCOMING_MS) ? 'upcoming' : null)
+      : it.from <= now ? 'active' : it.from - now <= UPCOMING_MS ? 'upcoming' : null;
     if (!state) continue;                                                   // troppo lontano nel tempo
     const cl = classify(it);
     const head = noAccents((it.title + ' ' + String(it.text).slice(0, 300)).toLowerCase());
@@ -1280,7 +1328,7 @@ function eventi(now = Date.now()) {
   const evs = new Set(items.map(i => i.ev).filter(Boolean)), out = [], aiOf = new Map(items.filter(i => i.aiInfo).map(i => [i.key, i.aiInfo]));
   for (const ev of evs) {
     const h = ev.head, cl = classify(h);
-    let stato = ev.chiusura === 'annullato' ? 'annullato' : h.to < now ? 'concluso' : h.from > now ? 'programmato' : h.restoring ? 'ripristino in corso' : 'in corso';
+    let stato = ev.chiusura === 'annullato' ? 'annullato' : h.to < now ? 'concluso' : h.from > now || (h.giorni?.length && !h.giorni.some(([a, b]) => a <= now && now <= b)) ? 'programmato' : h.restoring ? 'ripristino in corso' : 'in corso';
     if (h.resolved && ev.msgs.length === 1) stato = 'notizia di ripristino';
     const chiusura = stato === 'concluso' ? (ev.chiusura || (h.closure === 'tecnica' ? 'tecnica' : 'scadenza')) : stato === 'annullato' ? 'annullato' : null;
     const hist = [...ev.hist];

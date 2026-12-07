@@ -1,5 +1,12 @@
 # STATO DEL PROGETTO — da leggere per primo in ogni nuova conversazione
 
+## Correzione del 7 dicembre 2026 — candidata v34.2
+
+- Rilettura dell'archivio ACTV/Telegram: 327 versioni, 283 comunicazioni distinte; sei spostamenti di fermate espressi in metri non devono aprire episodi di nebbia (in particolare tg:12017 del 7 dicembre).
+- Le fasce notturne ricorrenti sono distinte, inclusa l'esclusione del 28 e 29 novembre nel caso Miranese. «Dalle 08:00 a fine servizi di sabato» comincia sabato, non alla pubblicazione. A parità di giorno prevale l'orario esplicito rispetto al titolo. La fine dei lavori senza data è aperta, ma i limiti temporali espliciti restano prioritari.
+- L'interfaccia distingue le fasce a cavallo della mezzanotte nel fuso di Venezia; cache della PWA aggiornata. La produzione resta da verificare e il deploy è manuale. Non modificare i testi originali dell'archivio.
+- Collaudo: riprodotte le funzioni pure sui testi dell'archivio; aggiunte regressioni con estratti reali. Eseguire il workflow di verifica e la prova pubblica prima di integrare su main.
+
 ## Correzione del 6 dicembre 2026 — server v34.1
 
 - Pianificatore per altre date. Riusa la versione e i giorni già presenti in memoria, compresi quelli caricati per il passaggio della mezzanotte. Carica un solo giorno per volta e soltanto i mezzi ammessi dalla ricerca.

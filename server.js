@@ -220,7 +220,7 @@ const validStyle = st => {
   const hex = v => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : null);
   return st && (st.shape === 'tile' || st.shape === 'circle') && hex(st.bg) && hex(st.fg) ? { shape: st.shape, bg: hex(st.bg), fg: hex(st.fg) } : null;
 };
-const ABOUT_VERSION = 'v34.1';
+const ABOUT_VERSION = 'v34.2';
 // elenco delle fermate [id, nome, lat, lon, fonte] (stesso formato di /api/stops; lo usa anche la skill Alexa)
 function stopsOut() {
   const out = [];

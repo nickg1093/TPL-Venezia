@@ -4,6 +4,11 @@ Riepilogo per versione delle modifiche che contano per chi usa o mantiene l'app.
 gli utenti è nell'app (Informazioni → Novità, generato da `public/js/guida.js`).
 
 
+## v34.2 — candidata, 7 dicembre 2026
+
+- Nebbia: una distanza di spostamento della fermata non attiva il piano; misure isolate solo nel contesto di un episodio già rilevato.
+- Avvisi: fasce notturne e giorni esclusi, data di servizio invece della data di pubblicazione, ora esplicita invece dell'indicazione generica nel titolo.
+
 ## v34.1 — 6 dicembre 2026
 
 - Riuso dei giorni GTFS già caricati per il pianificatore, anche tra ricerca diretta e passaggio della mezzanotte.
