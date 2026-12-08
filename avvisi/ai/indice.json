@@ -1,6 +1,6 @@
 {
  "formato": 1,
- "aggiornato": 1796718990281,
+ "aggiornato": 1796763108189,
  "modello": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
  "prompt": "p1-2026-11-09",
  "file": [
@@ -36,8 +36,8 @@
   },
   {
    "nome": "2026-12.jsonl",
-   "righe": 56,
-   "sha": "34fa3f94f346af63"
+   "righe": 61,
+   "sha": "13ada64d1cac1b9a"
   }
  ]
 }
