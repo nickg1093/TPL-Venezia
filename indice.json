@@ -1,7 +1,7 @@
 {
  "formato": 1,
- "commit": "a747ec8e4130a6119caa732853793aab803a7454",
- "creato": "2026-12-20T05:13:35.863Z",
+ "commit": "94e2d3d56ea0ac4a0059566bdb149a8a13a58f0f",
+ "creato": "2026-12-21T05:50:46.828Z",
  "fissi": [
   "nav/38eed93361c1",
   "nav/c63c4b6a58c0",
@@ -12,7 +12,6 @@
  "orari": [
   "nav/38eed93361c1",
   "nav/c63c4b6a58c0",
-  "aut/2ab66389ae8b",
   "aut/495b838d8112",
   "aut/f72e67310aa5"
  ],
