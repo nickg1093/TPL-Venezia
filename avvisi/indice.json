@@ -1,6 +1,6 @@
 {
  "formato": 1,
- "aggiornato": 1798225225997,
+ "aggiornato": 1798240998338,
  "file": [
   {
    "nome": "2026-05.jsonl",
@@ -34,8 +34,8 @@
   },
   {
    "nome": "2026-12.jsonl",
-   "righe": 219,
-   "sha": "a3c505e000513a60"
+   "righe": 220,
+   "sha": "0999ba09df6f05ba"
   }
  ]
 }
