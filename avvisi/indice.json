@@ -1,11 +1,16 @@
 {
  "formato": 1,
- "aggiornato": 1798373158204,
+ "aggiornato": 1798394350525,
  "file": [
   {
+   "nome": "2026-04.jsonl",
+   "righe": 2,
+   "sha": "3414da2118b3450a"
+  },
+  {
    "nome": "2026-05.jsonl",
-   "righe": 1,
-   "sha": "87e8469c1d67cee4"
+   "righe": 2,
+   "sha": "f17d618b98c197dc"
   },
   {
    "nome": "2026-06.jsonl",
@@ -34,8 +39,8 @@
   },
   {
    "nome": "2026-12.jsonl",
-   "righe": 253,
-   "sha": "da3f78992a0d2770"
+   "righe": 256,
+   "sha": "bc395f14fea94d87"
   }
  ]
 }

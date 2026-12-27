@@ -1,13 +1,18 @@
 {
  "formato": 1,
- "aggiornato": 1798373160475,
+ "aggiornato": 1798394352814,
  "modello": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
  "prompt": "p1-2026-11-09",
  "file": [
   {
+   "nome": "2026-04.jsonl",
+   "righe": 2,
+   "sha": "107e9f82a17f3fde"
+  },
+  {
    "nome": "2026-05.jsonl",
-   "righe": 1,
-   "sha": "763ee77d5435f40d"
+   "righe": 2,
+   "sha": "2f3374db714930fd"
   },
   {
    "nome": "2026-06.jsonl",
@@ -36,8 +41,8 @@
   },
   {
    "nome": "2026-12.jsonl",
-   "righe": 253,
-   "sha": "06f4231e470ed2bd"
+   "righe": 256,
+   "sha": "b3a956c270c304d2"
   }
  ]
 }
