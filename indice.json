@@ -1,11 +1,10 @@
 {
  "formato": 1,
- "commit": "615b4f9b610e269277f1167ea80e0c2c8f68344d",
- "creato": "2026-12-30T06:43:03.724Z",
+ "commit": "a03261331e8848b830222838212a9897297df8ee",
+ "creato": "2026-12-31T06:39:47.796Z",
  "fissi": [
   "nav/38eed93361c1",
   "nav/d3008826fd78",
-  "aut/6d9a52e86762",
   "aut/a2b37e38bcdb",
   "aut/f72e67310aa5"
  ],
